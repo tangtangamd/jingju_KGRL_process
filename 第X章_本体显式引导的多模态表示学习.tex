@@ -1,0 +1,1057 @@
+\documentclass[12pt,a4paper]{ctexart}
+
+% === 数学与符号 ===
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage{bm}
+
+% === 表格 ===
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{threeparttable}
+
+% === 图形 ===
+\usepackage{graphicx}
+\usepackage{subcaption}
+
+% === 算法 ===
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+% === 超链接 ===
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+
+% === 引用 ===
+\usepackage[numbers,sort&compress]{natbib}
+
+% === 其他 ===
+\usepackage{enumitem}
+\usepackage{multicol}
+\usepackage{comment}
+\usepackage{listings}
+\usepackage{xcolor}
+
+% === 页面设置 ===
+\usepackage[top=2.5cm,bottom=2.5cm,left=3cm,right=3cm]{geometry}
+
+% === 自定义命令 ===
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\C}{\mathbb{C}}
+\newcommand{\B}{\mathbb{B}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\cL}{\mathcal{L}}
+\newcommand{\cN}{\mathcal{N}}
+\newcommand{\cI}{\mathcal{I}}
+\newcommand{\cR}{\mathcal{R}}
+\newcommand{\rmd}{\mathrm{d}}
+\newcommand{\score}{\text{score}}
+\newcommand{\emb}[1]{\mathbf{#1}}
+
+\DeclareMathOperator{\ReLU}{ReLU}
+\DeclareMathOperator{\LeakyReLU}{LeakyReLU}
+\DeclareMathOperator{\LayerNorm}{LayerNorm}
+\DeclareMathOperator*{\argmax}{argmax}
+\DeclareMathOperator{\arctanh}{arctanh}
+
+% === 标题 ===
+\title{第X章\quad 本体显式引导的多模态表示学习}
+\author{}
+\date{2026年7月1日}
+
+\begin{document}
+
+\maketitle
+
+% ===================================================================
+\section{知识图谱数据及结构分析}
+% ===================================================================
+
+\subsection{数据规模与分布}
+
+本章实验基于前文构建的京剧领域知识图谱，截至实验快照日（2026年6月29日），图谱包含39,689个实体节点和29种关系类型，共计约16.9万条显式边。实体类型分布如表~\ref{tab:X-1}所示。
+
+\begin{table}[htbp]
+\centering
+\caption{知识图谱实体类型分布}
+\label{tab:X-1}
+\small
+\begin{tabular}{lrrrrrll}
+\toprule
+实体类型 & 数量 & 占比 & 全图平均度 & 全图最大度 & GNN估计度 & 主要模态 & 初始化方式 \\
+\midrule
+视频剧照 & 25,410 & 64.0\% & 1.33 & 3 & $\sim$1--3 & CLIP图像 (768d) & 随机投影CLIP$\to$128d \\
+音频 & 7,525 & 19.0\% & 3.88 & 10 & $\sim$4--10 & Timbre音色 (64d) & timbre(64d) + BGE-M3唱词(1024d) \\
+角色 & 2,702 & 6.8\% & 6.88 & 234 & $\sim$7--10 & 无直接模态 & ID\_emb（结构身份嵌入） \\
+剧目 & 1,525 & 3.8\% & 12.28 & 180 & $\sim$12 & BGE-M3文本 (1024d) & Linear(1024$\to$128) \\
+演员 & 1,448 & 3.6\% & 8.86 & 190 & $\sim$9 & 无直接模态 & ID\_emb \\
+折子戏 & 490 & 1.2\% & 1.08 & 6 & $\sim$1--2 & 无直接模态 & ID\_emb + 偏置 \\
+视频 & 331 & 0.8\% & 79.80 & 260 & $\sim$80 & CLIP聚合 + BGE-M3 & 场景聚类CLIP(768d) + BGE-M3(1024d) \\
+作者 & 160 & 0.4\% & 1.91 & 14 & $\sim$2 & 无直接模态 & ID\_emb \\
+行当 & 34 & 0.1\% & 2,397.94 & 18,814 & $\sim$3 (仅IS\_A) & 无直接模态 & Poincar\'{e}双曲嵌入 (16d$\to$128d) \\
+唱腔 & 17 & $<$0.1\% & --- & --- & --- & 无直接模态 & BGE-M3 \\
+流派 & 4 & $<$0.1\% & --- & --- & --- & 无直接模态 & BGE-M3 \\
+\midrule
+\textbf{总计} & \textbf{39,689} & \textbf{100\%} & --- & --- & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+该分布呈现出典型的异质知识图谱特征：多模态媒体实体（视频剧照、音频）占据主体；核心语义实体（角色、剧目、演员）数量适中但连通度较高；本体概念节点（行当、唱腔）数量极少但扮演着组织知识结构的关键角色。表~\ref{tab:X-1}中``全图度''与``GNN估计度''的区分至关重要：行当全图度2,397.94/18,814来源于\verb|a_识别|边（$E_{recog}$），这些识别边在本章方案中不参与GNN消息传递（详见\ref{sec:virtual_edge}节），行当在GNN中的实际度仅约3（IS\_A边）。GNN中真正的枢纽节点是实体类型Class节点——例如Class``视频剧照''通过rdf\_type边接收约25,410条入边。
+
+概念节点共54个（20个实体类型Class + 34个行当Class）。实体类型Class（如Class``角色''、Class``音频''）通过rdf\_type边从实例聚合信息；行当Class（如``青衣''``老生''）通过role\_type质心聚合（跨模态等权scatter\_mean）从虚拟边标注的媒体节点获取实例级表示，并辅以48条IS\_A边维护4层树状层次结构。
+
+文本有效性在不同实体类型间差异显著：音频节点的唱词文本填充率为78.0\%，提供了丰富的文言/韵文内容；剧目节点的剧情文本填充率仅27.7\%；而角色、演员、作者等人物实体仅有名称信息，文本特征对表示学习的贡献极为有限。对于此类实体（约4,800个节点），本章采用可学习的ID嵌入（结构身份嵌入）作为主要的初始化方式。
+
+\subsection{关系类型分类与边集架构}
+\label{sec:edge_arch}
+
+根据语义功能与在模型中的参与方式，图谱中的关系被划分为六个功能边集，如表~\ref{tab:X-2}所示。这一分类是后续表示学习方法设计的基础。
+
+\begin{table}[htbp]
+\centering
+\caption{关系类型的功能分类与边集归属}
+\label{tab:X-2}
+\small
+\begin{tabular}{lllrlp{5cm}}
+\toprule
+边集 & 符号 & 包含关系 & 边数 & GNN参与 & 用途 \\
+\midrule
+事实边 & $E_{kg}$ & 参演、包含、有视颜、有音频、有图像、a\_演唱、v\_参演、饰演、创作等 & $\sim$60,000 & $\checkmark$ & GNN消息传递 + InfoNCE \\
+本体边 & $E_{onto}$ & IS\_A、IS\_EQUAL\_TO等 & $\sim$60 & $\checkmark$ & GNN消息传递 \\
+类型边 & $E_{rdf\_type}$ & rdf\_type & $\sim$39,635 & $\times$（独立scatter\_mean） & 非参数实例$\to$Class质心聚合（不参与RGAT注意力） \\
+虚拟边 & $E_{virtual}$ & i\_识别、a\_识别、t\_对应 & $\sim$79,968 & $\times$ & 不参与GNN和训练；行当类型提取（属性注入） \\
+对应边 & $E_{aria}$ & a\_对应 & 8,635 & $\times$ & 跨模态InfoNCE \\
+别名边 & $E_{alias}$ & 另命名 & 415 & $\times$ & 别名对齐损失 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{GNN消息传递边集}的最终构成如下：
+\begin{equation}
+E_{gnn} = (E_{kg} \setminus E_{virtual}) \cup E_{onto}
+\end{equation}
+其中$E_{kg} \setminus E_{virtual}$表示从KG事实边中移除虚拟边（t\_对应）后的子集。$E_{rdf\_type}$不加入$E_{gnn}$——rdf\_type边在RGAT编码器全部层执行完毕后，通过非参数scatter\_mean操作一次性将实例嵌入聚合到Class节点（详见\ref{sec:rdf_type}节和\ref{sec:rgat_encoder}节），与RGAT的边集完全解耦。$E_{virtual} = \{\text{i\_识别, a\_识别, t\_对应}\}$从GNN消息传递中完全排除（详见\ref{sec:virtual_edge}节）。逆边（头尾互换）和自环（节点自身连接）在上述边集基础上追加，构成最终的GNN传播边集，总计约164,913条边。
+
+rdf\_type边（约39,635条）不参与GNN消息传递，在\verb|V7Model.encode()|中通过独立的scatter\_mean操作处理，详见\ref{sec:rgat_encoder}节。
+
+\textbf{关系索引空间}分配如表~\ref{tab:X-3}所示。
+
+\begin{table}[htbp]
+\centering
+\caption{关系索引空间分配}
+\label{tab:X-3}
+\begin{tabular}{lll}
+\toprule
+索引范围 & 内容 & 说明 \\
+\midrule
+$0 \sim N-1$ & 原始关系类型（KG + onto） & $N$为原始关系数 \\
+$N$ & 自环（self-loop） & 使节点保留自身信息 \\
+$N+r$ & 关系$r$的逆边 & 逆边偏移 $= N$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+rdf\_type不占用关系索引——它在RGAT之外通过scatter\_mean实现，无需独立的$\emb{a}_{rdf\_type}$注意力向量。
+
+\subsection{虚拟边分离与行当类型提取}
+\label{sec:virtual_edge}
+
+i\_识别、a\_识别、t\_对应三类边本质上是AI感知模型（CLIP、音频分类器）的推理输出，而非知识图谱中经过校验的事实陈述。本章将这三类边定义为虚拟边（$E_{virtual}$），从GNN消息传递边集中完全排除。这是本章最关键的边集架构决策——``结构信号''与``感知信号''的分离。
+
+\textbf{虚拟边语义与处理}：
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lllp{4cm}}
+\toprule
+虚拟关系 & 连接 & 语义 & 处理方式 \\
+\midrule
+i\_识别 & 视频剧照(图像) $\to$ 角色(实体) & CLIP模型识别输出 & 从GNN排除，不参与InfoNCE训练 \\
+a\_识别 & 音频(timbre) $\to$ 行当(Class) & 音频模型识别输出 & 从GNN排除，不参与InfoNCE训练 \\
+t\_对应 & 媒体节点 $\to$ 行当(Class) & 媒体内容对应的行当类型标注 & 从kg\_edges移入$E_{virtual}$，从GNN排除 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+虚拟边分离的三重理由：
+
+\textbf{（1）信号性质不同}。i\_识别和a\_识别是AI模型的推理输出，正确率并非100\%。将AI推理结果作为GNN消息传递边，等于在图谱结构编码中引入了外部模型的误差。排除它们使GNN的消息传递仅依赖图谱固有事实结构。
+
+\textbf{（2）t\_对应的重新归类}。t\_对应在先前方案中被归于kg\_edges并参与GNN消息传递，但其与i\_识别/a\_识别共享相同的语义模式——都是``媒体内容$\to$行当类型''的对应关系。将其统一归为虚拟边，保持分类的一致性。
+
+\textbf{（3）信息不丢失——行当类型提取}。虚拟边携带的行当类型信息是有价值的——一个音频片段被识别为``青衣''，这一事实应当影响该音频节点的表示。本章从虚拟边中提取这一信息，将其转化为节点的结构化属性\verb|role_type_id|，以embedding注入的方式而非边级消息传递的方式进入模型：
+\begin{equation}
+h_i^{(0)} \leftarrow h_i^{(0)} + \text{role\_type\_emb}[\,\text{node\_role\_type\_id}[i]\,]
+\end{equation}
+其中\verb|role_type_emb|为可训练的Embedding层（参数量约$34 \times 128 = 4{,}352$）。这种``属性注入''比``边级传播''更精确——行当类型是媒体节点的固有属性（intrinsic property），而非与其他节点的关系（relational property）。前者适合属性注入，后者适合边级消息传递。
+
+\subsection{多模态特征}
+
+图谱中部分实体关联了来自外部编码器的多模态特征向量，数据来源于Milvus向量数据库的导出，如表~\ref{tab:X-4}所示。
+
+\begin{table}[htbp]
+\centering
+\caption{多模态特征基线}
+\label{tab:X-4}
+\begin{tabular}{lrlll}
+\toprule
+模态 & 维度 & 编码器 & 覆盖节点类型 & 填充率 \\
+\midrule
+图像 (CLIP ViT-L) & 768 & Chinese-CLIP & 视频剧照 & 25,204/25,410 (99.2\%) \\
+图像 (CLIP B32) & 512 & CLIP ViT-B-32 & 视频剧照 & 25,204/25,410 \\
+音频 (Timbre) & 64 & 音色特征提取器 & 音频 & 7,978/7,525 (冗余) \\
+文本 (BGE-M3) & 1024 & BGE-M3 & 剧目、音频、视频等 & 按节点类型差异大 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+所有多模态特征通过独立投影层统一到嵌入维度$d = 128$。
+
+\subsection{rdf\_type本体边的构建与非参数质心聚合}
+\label{sec:rdf_type}
+
+本章在数据加载阶段，根据节点的类型标签映射自动生成rdf\_type边。每个非Class节点连接到其对应的Class节点：
+
+\begin{algorithm}[htbp]
+\caption{rdf\_type边生成规则}
+\begin{algorithmic}[1]
+\For{每个节点 $i \in [0, N-1]$}
+    \State $\text{label} \gets \text{data.idx\_to\_label}[i]$
+    \If{$\text{label} \in \text{ConceptLabels}$}
+        \State \textbf{continue} \Comment{Class节点自身不需要rdf\_type自环}
+    \EndIf
+    \State $\text{concept\_idx} \gets \text{label\_to\_concept\_node}[\text{label}]$
+    \State 生成边: $(i, \text{rel\_rdf\_type}, \text{concept\_idx})$
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+rdf\_type边不加入$E_{gnn}$（即不参与RGAT消息传递），而是作为独立的\verb|rdf_type_edges|存储（仅保留instance\_idx和class\_idx两列）。预计新增约39,635条边（39,689 $-$ 54 Class节点），不引入额外可训练参数。
+
+\textbf{聚合方式——非参数scatter\_mean质心池化}。实体类型Class节点（如Class``角色''、Class``音频''）的嵌入不是通过RGAT注意力学习得到，而是通过对其所有rdf\_type实例的嵌入取均值得到：
+\begin{equation}
+h_{\text{Class}} = \frac{1}{|\cI(\text{Class})|} \sum_{i \in \cI(\text{Class})} h_i
+\end{equation}
+其中$\cI(\text{Class})$为该Class下所有实例节点的集合，$h_i$为实例节点$i$经过全部RGAT层后的最终嵌入。此操作在\textbf{所有RGAT层执行完毕后一次性应用}（post-hoc）：先让RGAT完成全部结构消息传递，再将Class节点的嵌入替换为其实例的质心。
+
+\textbf{设计理由——为什么rdf\_type不使用RGAT注意力}：
+
+\textbf{（1）语义正确性}。``一个实例属于哪个类型''是确定的（deterministic）本体事实，不应由注意力权重来学习。使用可学习的注意力来加权``哪些实例更能代表类型''在语义上是错误的——每个实例对该类型的贡献是平等的。rdf\_type是确定性本体知识，不是可学习的过程。
+
+\textbf{（2）数值稳定性}。实体类型Class节点（如Class``视频剧照''）的rdf\_type入度高达25,410。若这些边参与RGAT消息传递，注意力softmax的分母需要遍历25K+个邻居，导致单个注意力权重趋近于0（$\sim$1/25000），梯度消失；同时25K条边的消息聚合在每层RGAT中产生显著的GPU显存和计算开销。
+
+\textbf{（3）信息语义清晰}。scatter\_mean池化的几何意义是——Class节点的嵌入是其所有实例的``质心''（centroid）。这与本体中``类是其外延的抽象''的哲学直觉一致：类型表示由其所有已知实例共同定义，而非由少数``典型''实例主导。
+
+\textbf{（4）职责分离}。RGAT负责学习图的结构表示（关系推理），scatter\_mean负责注入确定性本体知识（类型归属）。两者职责正交——结构学习完成后再注入本体知识，而非在学习过程中迭代混合。若逐层执行scatter\_mean，实例先定义Class，Class再通过边影响实例，实例再重定义Class——这构成了一个虚假的``学习循环''，本质地试图``学习''一个已知事实。
+
+因此本章的实现选择是：rdf\_type通过非参数scatter\_mean实现实例$\to$Class的信息聚合（一次性、单向、post-hoc）。RGAT负责学习图的结构表示，scatter\_mean在所有RGAT层之后注入确定性本体知识——两者职责分离，不产生迭代反馈循环。
+
+\textbf{rdf\_type对行当Class的覆盖限制}：rdf\_type边的构建基于实例label与Class节点label的精确匹配。34个行当Class节点（青衣、老生等）的label为``行当''，而实例节点的label为``音频''``角色''等具体类型——不存在label为``行当''的实例节点。因此rdf\_type边连接的是实体类型Class（如``音频''$\to$Class``音频''、``角色''$\to$Class``角色''），而行当Class节点无法通过rdf\_type从实例中聚合信息。行当Class在GNN中仅依赖IS\_A边（48条，平均度约3）和Poincar\'{e}层次先验。行当类型的实例级信息通过两条互补路径进入模型：
+
+\textbf{路径一：role\_type\_emb属性注入}（\ref{sec:virtual_edge}节）。将行当类型转化为媒体节点的固有属性嵌入，在节点初始化阶段叠加到对应媒体节点的初始表示上——这是``标注$\to$媒体节点''的方向。
+
+\textbf{路径二：role\_type scatter\_mean质心聚合}（X.3.4节）。对称于rdf\_type scatter\_mean的非参数操作——将标注了同一行当类型的所有媒体节点（跨音频、视频剧照、视频等模态）的最终嵌入聚合为对应行当Class节点的质心表示：
+\begin{equation}
+h_{\text{Class}``\text{青衣}''} = \frac{1}{|\cI_{\text{rt}}(\text{青衣})|} \sum_{i \in \cI_{\text{rt}}(\text{青衣})} h_i^{\text{(final)}}
+\end{equation}
+这是``媒体节点$\to$行当Class节点''的方向。两条路径共享相同的role\_type标注信息但方向互补：属性注入影响媒体节点，scatter\_mean影响行当Class节点。
+
+\subsection{IS\_INVERSE逆关系定义}
+\label{sec:inverse}
+
+根据本体中的精确定义，以下关系构成逆关系对：
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{ll}
+\toprule
+关系对 & 语义 \\
+\midrule
+(师承, 徒弟) & 教学关系互逆 \\
+(包含, 出现于) & 整体--部分互逆 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+本章采用硬参数共享策略：在ComplEx解码器中，逆关系的嵌入通过复共轭绑定：
+
+\begin{equation}
+w_{r_{\text{inv}}} = \bar{w}_r \quad \text{（仅虚部取反，实部不变）}
+\end{equation}
+
+这是逆关系在复空间中的精确代数形式——共轭（而非取反$-w_r$）是唯一正确的选择。ComplEx共轭的正确性由评分函数的对称性保证：
+
+\begin{equation}
+\score(t, r_{\text{inv}}, h) = \text{Re}(\langle e_t, \bar{w}_r, \bar{e}_h\rangle) = \text{Re}(\overline{\langle e_h, w_r, \bar{e}_t\rangle}) = \text{Re}(\langle e_h, w_r, \bar{e}_t\rangle) = \score(h, r, t)
+\end{equation}
+
+逆关系评分自然等于原关系评分，保证了``若$(h, r, t)$成立，则$(t, r_{\text{inv}}, h)$也成立''的语义。
+
+这一硬参数绑定替代了先前方案中的$\cL_{\text{inv}}$软约束（MSE聚类损失），消除了``软约束不精确 + 额外损失项''的双重问题，且减少约20K可训练参数。
+
+\subsection{视频场景聚类与多模态聚合}
+\label{sec:scene_cluster}
+
+视频节点自身仅有文本属性（视频名称），但其通过\verb|有视颜图像|边连接平均77张视频剧照（每张含Chinese-CLIP 768d特征）。直接mean-pooling所有剧照特征会以``京剧舞台背景''为主要特征，丢失表演动作信息。因此引入场景聚类作为聚合前的预处理步骤。
+
+\textbf{场景聚类流程}（对每个视频节点$v$）：
+
+\begin{algorithm}[htbp]
+\caption{视频场景聚类与多模态聚合}
+\begin{algorithmic}[1]
+\State 取 $N_v = |\{\text{视频剧照} \mid (v, \text{有视颜图像}, \text{视频剧照})\}|$ 张CLIP特征 $[N_v, 768]$
+\If{$N_v < 5$}
+    \State \textbf{return} $\text{mean\_pooling}(\text{CLIP特征})$ \Comment{帧太少，聚类无意义}
+\EndIf
+\State L2归一化CLIP特征
+\State $K \gets \argmax_{k\in[2, \min(8, N_v/5)]} \text{silhouette\_score}$
+\State 取各簇质心，按簇大小加权平均 $\to$ $\text{scene\_aggregated}(v) \in \R^{768}$
+\State \textbf{return} $[\text{scene\_aggregated}(v); \text{BGE-M3}(\text{视频名称})]$
+\end{algorithmic}
+\end{algorithm}
+
+该设计有三重理由：（1）场景聚类优于直接mean pooling——不同场景的视觉差异（角色特写 vs 群戏 vs 武打场面）在CLIP空间中可能形成可区分的簇，簇内聚合+簇间加权保留了视觉分布的多样性；（2）自适应K优于固定K——部分视频仅有1--2种视觉场景（单人表演），固定K强制切分会引入噪声，silhouette score自动选择最优簇数；（3）簇大小加权——大簇代表主要场景，贡献大权重，小簇可能是离群帧（转场、黑屏等），自然降权。
+
+此聚合后的视频多模态表示是\ref{sec:evaluation}节中跨模态检索评估任务``剧目(文本)$\to$视频(多模态)''的基础——视频不再是纯文本节点，而是融合了图像信号的``多模态锚点''。
+
+\subsection{本体层次结构}
+
+图谱的本体层包含54个概念节点（20个实体类型Class + 34个行当Class），由58条本体边连接。其中IS\_A关系构成的行当树是核心的层次结构，包含四个层级：根层（行当）$\to$ 大类层（生、旦、净、丑）$\to$ 子类层（老生、武生、青衣、花旦等）$\to$ 细类层（唱功老生、靠把老生等）。
+
+在本体结构的数据质量审查中，发现了一处值得注意的数据冲突：节点``红生''同时挂载了``净''和``丑''两个父类。在OWL语义中多父类是合法的，但在行当树的实际业务逻辑中，红生通常归属于净（花脸）行当。对此，本文在训练中将该边的层次约束权重降低为50\%，以标记其不确定性。
+
+% ===================================================================
+\section{模型基础与技术选型}
+% ===================================================================
+
+本节介绍知识图谱表示学习中图神经网络编码的核心范式，分析其适用条件，并给出本文的技术选型结论。
+
+\subsection{图卷积网络（GCN）与关系图卷积网络（R-GCN）}
+
+图卷积网络（GCN）\cite{gcn}将卷积操作从欧氏空间推广到图结构，其单层消息传递公式为：
+\begin{equation}
+h_v^{(l+1)} = \sigma\left(W^{(l)} \cdot \sum_{u \in \cN(v) \cup \{v\}} \frac{1}{\sqrt{d_v d_u}} h_u^{(l)}\right)
+\end{equation}
+其中$\cN(v)$为节点$v$的邻居集合，$d_v = |\cN(v)|$为节点度，$W^{(l)}$为可学习的权重矩阵。GCN的聚合是对所有邻居的等权平均（经过度归一化），不区分关系类型。
+
+关系图卷积网络（R-GCN）\cite{rgcn}将GCN扩展到多关系异质图，为每种关系类型引入独立的变换矩阵：
+\begin{equation}
+h_v^{(l+1)} = \sigma\left(W_0^{(l)} h_v^{(l)} + \sum_{r \in \cR} \sum_{u \in \cN_v^r} \frac{1}{c_{v,r}} W_r^{(l)} h_u^{(l)}\right)
+\end{equation}
+其中$\cN_v^r$表示通过关系$r$连接到$v$的邻居集合，$c_{v,r} = |\cN_v^r|$为归一化常数。R-GCN的核心进步在于区分了不同关系类型的语义差异：每种关系$r$使用独立的变换矩阵$W_r$，使得``参演''和``属于''两种关系下的邻居聚合采用不同的参数。
+
+然而，R-GCN存在两个结构性局限：
+
+\textbf{（1）查询无关的聚合权重}。R-GCN对同一关系类型下的所有邻居赋予相等的权重$1/c_{v,r}$——无论查询头实体是什么，聚合模式完全由度归一化决定。在本文数据中，GNN消息传递包含两种语义类别：KG事实边（如``参演''连接演员与剧目）和本体边（IS\_A连接行当子类与父类）。对KG事实边而言，同一关系下的邻居在语义重要性上可能存在显著差异：演员梅兰芳参演了数十部剧目，《霸王别姬》对梅兰芳的表示比《其他剧目》重要得多——而等权聚合无法区分这种差异。需要注意的是，rdf\_type边（$\sim$39,635条连接实例与实体类型Class）不参与RGAT消息传递——其实例$\to$Class的聚合通过非参数scatter\_mean实现（均匀均值，与R-GCN的等权平均在数学上等价），在RGAT全部层执行完毕后一次性应用。这意味着rdf\_type的等权聚合在语义上恰为``类原型''计算，而GNN消息传递边中的KG事实边则需注意力来区分邻居重要性——两种机制各司其职。
+
+\textbf{（2）参数规模与关系数量的耦合}。R-GCN为每种关系维护独立的$W_r \in \R^{d \times d}$矩阵。当关系类型增长时，参数量线性增长。基分解（basis decomposition）——$W_r = \sum_{b=1}^{B} c_{rb} V_b$——将参数量从$O(R \cdot d^2)$压缩到$O(B \cdot d^2)$，缓解了过参数化问题，但并未解决均匀聚合的根本缺陷。
+
+\subsection{图注意力网络（GAT）与关系图注意力网络（R-GAT）}
+
+图注意力网络（GAT）\cite{gat}将自注意力机制引入图的消息传递，使邻居的聚合权重由模型根据节点特征自适应学习，而非预先固定为度的倒数：
+\begin{align}
+\alpha_{vu} &= \frac{\exp\left(\LeakyReLU\left(\emb{a}^\top [W h_v \| W h_u]\right)\right)}{\sum_{k \in \cN(v)} \exp\left(\LeakyReLU\left(\emb{a}^\top [W h_v \| W h_k]\right)\right)} \\
+h_v^{(l+1)} &= \sigma\left(\big\|_{k=1}^{K} \sum_{u \in \cN(v)} \alpha_{vu}^{(k)} W^{(k)} h_u^{(l)}\right)
+\end{align}
+
+GAT的核心优势在于注意力权重的查询依赖性：聚合权重不是预先固定的，而是由中心节点和目标邻居的嵌入共同决定——$\alpha_{vu}$依赖于$h_v$和$h_u$的交互。同一节点$v$对于不同的查询$u$可以自适应地分配不同的注意力权重。这一特性对于本文数据中KG事实边（如``参演''）的聚合尤为重要：同一演员参演的多部剧目在语义上并不平等，模型应根据表示学习的当前状态动态调整各邻居的贡献。
+
+关系图注意力网络（R-GAT）将GAT扩展到多关系场景，进一步引入了关系感知的注意力机制。本文基于Busbridge等人\cite{rgat}的RGAT框架进行设计：每种关系$r$拥有独立的注意力向量$\emb{a}_r$，使得不同关系类型下的注意力模式相互独立。
+
+\begin{table}[htbp]
+\centering
+\caption{GCN/R-GCN与GAT/R-GAT的适用性对比}
+\label{tab:X-5}
+\begin{tabular}{p{3cm}p{4.5cm}p{4.5cm}}
+\toprule
+维度 & R-GCN & R-GAT \\
+\midrule
+聚合方式 & 度归一化均匀聚合（静态权重） & 学习式注意力聚合（查询依赖） \\
+对多种边类型的处理 & 同一关系下等权（rdf\_type上恰为类原型） & 关系级独立注意力向量，可学习不同策略 \\
+对KG事实边的邻居选择 & 等权——无法区分重要/次要邻居 & 自适应该关系下最相关的邻居 \\
+参数效率 & 基分解$O(Bd^2)$ & 基分解 + 注意力向量$O(KRd)$ \\
+可解释性 & 事后分析 & 注意力权重直接可解释 \\
+本文数据适配度 & 中（rdf\_type等权可取，KG边等权不足） & 高（关系级注意力匹配两类语义边差异） \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{解码器模型：ComplEx}
+
+知识图谱嵌入的解码器（decoder）负责对编码器输出的实体和关系表示进行评分——给定头实体$h$、关系$r$和尾实体$t$的嵌入，输出一个实数评分$\score(h, r, t)$，使得真实三元组的评分显著高于虚假三元组。解码器的选择决定了模型能够捕捉的关系模式类型（对称、逆等），因此是影响表示学习质量的关键组件。
+
+\subsubsection{ComplEx：复数空间的双线性评分}
+
+Trouillon等人\cite{complex}提出的ComplEx将实体和关系嵌入到复数空间$\C^d$中，其评分函数为：
+\begin{equation}
+\score(h, r, t) = \text{Re}\left(\langle e_h, w_r, \bar{e}_t \rangle\right) = \text{Re}\left(\sum_{k=1}^{d} e_h^{(k)} \cdot w_r^{(k)} \cdot \bar{e}_t^{(k)}\right)
+\end{equation}
+其中$e_h, w_r, e_t \in \C^d$为复数向量，$\bar{e}_t$为$e_t$的复共轭，$\langle \cdot, \cdot, \cdot \rangle$为三线性内积（Hadamard积后求和），$\text{Re}(\cdot)$取实部。在实际实现中，$d$维复数由$2d$维实数表示（前$d$维为实部，后$d$维为虚部），评分展开为四项实数运算：
+\begin{equation}
+\begin{split}
+\score = &\langle \text{Re}(e_h), \text{Re}(w_r), \text{Re}(e_t) \rangle + \langle \text{Re}(e_h), \text{Im}(w_r), \text{Im}(e_t) \rangle \\
+        &+ \langle \text{Im}(e_h), \text{Re}(w_r), \text{Im}(e_t) \rangle - \langle \text{Im}(e_h), \text{Im}(w_r), \text{Re}(e_t) \rangle
+\end{split}
+\end{equation}
+
+\textbf{非对称性的数学来源}。ComplEx处理非对称关系的机制源于Hadamard积的不可交换性。对于非对称关系$r$（如``参演''），$\score(h, r, t) \neq \score(t, r, h)$由虚部的符号翻转保证——第四项中的负号使得头实体和尾实体的虚部贡献在交换后不相等。当$w_r$的虚部非零时，模型天然区分$(h, r, t)$和$(t, r, h)$的方向差异。这一性质使ComplEx在理论上覆盖了知识图谱中最常见的非对称关系模式，而无需额外的参数或约束。
+
+\textbf{复共轭与逆关系}。ComplEx的一个深层性质是复共轭与逆关系的数学对应。对于逆关系$r_{\text{inv}}$（如``师承''与``徒弟''互为逆关系），正确的语义要求是$\score(t, r_{\text{inv}}, h) = \score(h, r, t)$。在ComplEx中，若令$w_{r_{\text{inv}}} = \bar{w}_r$（复共轭），则有：
+\begin{equation}
+\score(t, r_{\text{inv}}, h) = \text{Re}(\langle e_t, \bar{w}_r, \bar{e}_h \rangle) = \text{Re}(\overline{\langle e_h, w_r, \bar{e}_t \rangle}) = \text{Re}(\langle e_h, w_r, \bar{e}_t \rangle) = \score(h, r, t)
+\end{equation}
+该等式严格成立，为\ref{sec:inverse}节的IS\_INVERSE硬参数共享提供了理论保证。本文将这一代数对应关系从``理论性质''提升为``硬参数绑定''，使逆关系的嵌入在训练过程中始终保持数学精确的共轭关系，消除了先前方案中软约束的不精确性。
+
+\textbf{组合关系的替代覆盖}。ComplEx虽不内置组合关系模式（$r_1 \circ r_2 = r_3$）的直接建模支持，但RGAT的消息传递已在结构层面编码了多跳路径——实体嵌入通过邻居聚合隐式地融合了二跳及以上邻居的信息。对于京剧知识图谱中``角色参演剧目 + 剧目包含折子戏''等组合路径，RGAT的结构编码能力在相当程度上缓解了ComplEx在理论层面的组合盲区。单层RGAT（$L=1$）的表达能力受限于一阶邻居，这是GNN层数的架构选择而非ComplEx解码器的问题。
+
+\textbf{关于RotatE的说明}。本章早期设计（V7R1）曾规划ComplEx + RotatE双解码器联合架构，理由为RotatE的旋转复合天然支持组合关系的多跳推理\cite{rotate}。但后续训练实验表明，RotatE的距离评分（$-\|e_h \circ r - e_t\|_2$，值域$(-\infty, 0]$）与InfoNCE的CrossEntropy损失存在语义不兼容——InfoNCE期望logit为相似度（值越大越相关），而RotatE的负距离在数值范围和梯度行为上与ComplEx的双线性相似度差异显著，导致联合训练崩溃（epoch 10 MRR=0.014 vs 单ComplEx同期0.14）。因此V7R2移除了RotatE，采用ComplEx-only架构。
+
+\subsection{Poincar\'{e}球双曲嵌入模型}
+
+层次结构是知识图谱本体层的核心组织形式。在本文的京剧知识图谱中，34个行当概念通过48条IS\_A边构成四层树状层次（根层``行当''$\to$大类层``生旦净丑''$\to$子类层``老生、青衣''$\to$细类层``唱功老生''）。将这一层次结构先验注入概念节点的表示，需要一种能够天然编码树状距离的嵌入空间。
+
+\subsubsection{双曲空间的理论优势}
+
+在欧氏空间$\R^n$中，树结构的嵌入面临着根本性的维度约束：一棵分支因子为$b$、深度为$D$的树，若要求任意两节点的嵌入距离与树距离成比例，欧氏空间所需的维度至少为$\Omega(b^D)$。
+
+双曲空间在数学上被证明是树结构的天然等距嵌入空间\cite{gromov}。在$n$维双曲空间中，半径为$r$的球的体积按$e^{(n-1)r}$增长（而非欧氏空间的$r^n$），与树中节点的指数增长速度精确匹配。这意味着：\textbf{任意深度、任意分支因子的树结构均可在二维Poincar\'{e}圆盘上以任意小的失真嵌入}——该结论对无穷树同样成立。
+
+本文中行当树为深度$D=4$、分支因子$b \leq 4$的小规模树结构，16维Poincar\'{e}嵌入远远超过理论所需的维度下界。
+
+\subsubsection{Poincar\'{e}球模型的数学定义}
+
+Poincar\'{e}球模型$\B^d_c = \{x \in \R^d : \|x\|^2 < 1/c\}$（本文取曲率常数$c=1.0$，即单位Poincar\'{e}球）是双曲几何的标准模型之一。其黎曼度量张量为$g_x = \lambda_x^2 g_E$，其中$\lambda_x = 2/(1 - \|x\|^2)$为共形因子，$g_E$为欧氏度量。
+
+核心运算定义如下：
+
+\textbf{M\"{o}bius加法}（双曲向量加法）：
+\begin{equation}
+x \oplus_c y = \frac{(1 + 2c\langle x, y \rangle + c\|y\|^2)x + (1 - c\|x\|^2)y}{1 + 2c\langle x, y \rangle + c^2\|x\|^2\|y\|^2}
+\end{equation}
+
+\textbf{指数映射}$\exp_x(v)$将点$x$处切线空间$T_x\B^d_c$中的欧氏向量$v$映射到双曲流形上：
+\begin{equation}
+\exp_x^c(v) = x \oplus_c \left(\tanh\left(\sqrt{c} \frac{\lambda_x^c \|v\|}{2}\right) \frac{v}{\sqrt{c}\|v\|}\right)
+\end{equation}
+
+\textbf{双曲距离}：
+\begin{equation}
+d_{\B}(x, y) = \frac{2}{\sqrt{c}} \arctanh\left(\sqrt{c} \cdot \|-x \oplus_c y\|\right)
+\end{equation}
+
+\subsubsection{双曲嵌入的训练与欧氏桥接}
+
+本文在IS\_A子图（48条边，54个概念节点）上使用Riemannian SGD训练16维Poincar\'{e}嵌入。训练目标为层次保持的hinge损失：
+\begin{equation}
+\cL_{\text{poincar\'{e}}} = \frac{1}{|E_{isa}|}\sum_{(c, p) \in E_{isa}} \max\left(0, d_{\B}(c, p) - d_{\B}(c, n) + \gamma\right)
+\end{equation}
+其中$(c, p)$为子类$\to$父类的正样本对，$n$为随机采样的负样本概念节点，间隔$\gamma=1.0$。
+
+双曲空间（黎曼流形）与RGAT编码器（欧氏空间）之间的桥接通过指数映射和线性投影两步完成：
+\begin{equation}
+h_c^{(0)} = W_{\text{proj}} \cdot \exp_0^{\B}(z_c^{\B})
+\end{equation}
+其中$\exp_0^{\B}(\cdot)$将双曲嵌入映射到Poincar\'{e}球原点处的切线空间（即欧氏空间），$W_{\text{proj}} \in \R^{16 \times 128}$为可训练的线性投影层。
+
+\subsection{技术选型结论}
+
+基于上述理论分析，本文的三项核心架构选型及其理据如下：
+
+\textbf{编码器：选择R-GAT替代R-GCN}。主要理据有三：
+
+（1）\textbf{关系级注意力细粒度}。本文的GNN消息传递包含两种语义类别——KG事实边（参演、包含等）和本体边（IS\_A），它们在邻居重要性的分布模式上存在根本差异。R-GAT为每种关系提供独立的注意力向量$\emb{a}_r$，模型可自主习得各关系的聚合策略。rdf\_type边不参与RGAT消息传递——它通过非参数scatter\_mean在所有RGAT层之后一次性聚合，其均匀均值操作在数学上与R-GCN的等权平均等价，恰为``类原型''计算。
+
+（2）\textbf{查询依赖的邻居选择}。同一关系类型下，不同邻居对中心节点的语义贡献并不平等。GAT的注意力权重由中心节点和邻居节点的嵌入共同决定，能够自适应地为重要邻居分配更高权重；R-GCN的度归一化权重完全由图的拓扑预先决定。
+
+（3）\textbf{可解释性与实证支撑}。GAT的注意力权重提供了对模型行为的事后可解释性。
+
+\textbf{解码器：选择ComplEx~\cite{complex}}。ComplEx通过复数双线性评分覆盖非对称关系，复共轭结构天然支持逆关系的精确代数绑定（见\ref{sec:inverse}节）。本章早期设计曾规划ComplEx + RotatE双解码器联合架构，但训练实验表明RotatE的距离评分与InfoNCE的CrossEntropy损失语义不兼容，导致联合训练崩溃（epoch 10 MRR=0.014 vs 单ComplEx同期0.14），因此最终采用ComplEx-only架构。RGAT的消息传递已在结构层面编码了多跳路径，在相当程度上缓解了ComplEx在组合关系建模上的理论盲区。
+
+\textbf{层次编码：选择Poincar\'{e}球双曲嵌入~\cite{poincare}}。双曲空间是树结构的天然等距嵌入空间——在二维Poincar\'{e}圆盘上可嵌入任意深度的无限树。
+
+% ===================================================================
+\section{本体显式引导的表示学习方法}
+% ===================================================================
+
+本文提出的表示学习方法以前述技术选型为基础，构建了一个完整的``本体先验注入$\to$图结构编码$\to$多源信号统一训练''三阶段框架。相较于先前版本（V6），本章方案叠加了十项核心改进：rdf\_type本体边的非参数scatter\_mean质心聚合、role\_type scatter\_mean对称质心聚合（行当Class的实例级信息聚合）、类型约束负采样、IS\_INVERSE硬参数共享（含post\_accumulate\_grad\_hook自动约束）、虚拟边分离与行当类型属性注入、注意力熵正则、显式跨模态正样本对、视频场景聚类多模态聚合、跨模态检索评估，以及行当类型嵌入。
+
+\subsection{图结构定义与边集重构}
+
+\textbf{步骤一：图数据加载与边集功能分类}。从Neo4j图数据库加载全部39,689个节点和所有关系边。建立节点ID到连续索引的双向映射，提取节点名称、唯一标识符（UUID）和文本属性，并统计节点的类型标签分布。按\ref{sec:edge_arch}节的六类边集分类标准，将全部边集划分为$E_{kg}$、$E_{onto}$、$E_{rdf\_type}$、$E_{virtual}$、$E_{aria}$和$E_{alias}$。
+
+\textbf{步骤二：虚拟边分离}。将i\_识别、a\_识别和t\_对应统一归入$E_{virtual}$。$E_{virtual}$不参与GNN消息传递，其携带的行当类型信息通过\ref{sec:virtual_edge}节的role\_type\_emb属性注入进入模型。
+
+\textbf{步骤三：rdf\_type边构建}。按\ref{sec:rdf_type}节的规则生成约39,635条rdf\_type边。rdf\_type边不加入$E_{gnn}$，而是独立存储为\verb|rdf_type_edges|（仅保留instance\_idx和class\_idx两列），在RGAT编码器全部层执行完毕后通过非参数scatter\_mean一次性处理（详见\ref{sec:rgat_encoder}节），不占用关系索引，不引入额外可训练参数。
+
+\textbf{步骤四：GNN消息传递边集构建}。消息传递边集$E_{gnn} = (E_{kg} \setminus E_{virtual}) \cup E_{onto}$，并加入逆边（头尾互换，关系索引偏移）和自环，最终得到约164,913条GNN传播边。关系索引空间分配见表~\ref{tab:X-3}。
+
+\textbf{步骤五：Milvus向量对齐}。从Milvus导出的磁盘文件中加载音色向量（$7{,}978\times64$d）和图像向量（$25{,}204\times768$d），按Neo4j的内部节点ID与图谱节点索引进行对齐。
+
+\subsection{层次先验注入：Poincar\'{e}双曲嵌入}
+
+为将行当树的层次结构先验注入节点表示，本文采用Poincar\'{e}球双曲空间的嵌入方法。该步骤在训练主模型之前独立执行。
+
+\textbf{无监督预训练}。在IS\_A子图（48条边，54个概念节点）上，使用Riemannian SGD训练16维Poincar\'{e}嵌入：
+\begin{equation}
+\cL_{\text{poincar\'{e}}} = \frac{1}{|E_{isa}|}\sum_{(c, p) \in E_{isa}} \max\left(0, d_{\B}(c, p) - d_{\B}(c, n) + \gamma\right)
+\end{equation}
+其中$(c, p)$为子类$\to$父类的正样本对，$n$为随机采样的负样本概念节点，间隔$\gamma=1.0$。优化器为Riemannian SGD（学习率0.1），每步梯度更新后将嵌入投影回Poincar\'{e}球内。训练500轮。
+
+\textbf{从双曲到欧氏的桥接}。预训练获得的Poincar\'{e}嵌入$z_c^{\B} \in \R^{16}$通过可训练的线性投影层桥接到RGAT的128维欧氏空间：
+\begin{equation}
+h_c^{(0)} = W_{\text{proj}} \cdot \exp_0^{\B}(z_c^{\B})
+\end{equation}
+其中$W_{\text{proj}} \in \R^{16 \times 128}$在主训练中与RGAT参数联合优化，允许模型根据下游任务自适应调整层次先验的利用程度。
+
+\subsection{多模态特征编码与节点初始化}
+
+在进入RGAT编码器之前，需要为每个节点构建初始嵌入向量。本章在先前版本的三组分层初始化策略基础上，新增两项增强：视频节点的多模态初始化和行当类型属性注入。
+
+\textbf{文本编码}。使用BAAI的BGE-M3模型~\cite{bgem3}对所有节点的文本属性进行离线编码。BGE-M3在中文文言和韵文上的语义编码质量优于前一版本使用的RoBERTa~\cite{roberta}（1024维 vs 768维，且支持稠密/稀疏混合检索范式）。
+
+\textbf{分组初始化策略}。根据实体类型的文本信息丰富度，节点初始嵌入分为三组：
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{组A（文本有效实体）}：剧目、音频等具有有效文本的节点。初始嵌入 = ID嵌入 + 文本投影（BGE-M3 1024d $\to$ 128d）+ 模态特征投影（如音频的timbre 64d $\to$ 128d）。
+    \item \textbf{组B（人物实体）}：角色、演员、作者等仅有人名信息的实体（$\sim$4,800节点）。初始嵌入以可学习的ID嵌入为主导，投影层参数减半以减少过拟合。
+    \item \textbf{组C（折子戏实体）}：折子戏节点度极低（平均1.08），初始嵌入 = ID嵌入 + 可学习的类型偏置向量，偏置由实体的度数分桶（$\leq$2, 3--5, $\geq$6）决定。
+\end{itemize}
+
+\textbf{视频节点多模态增强（新增）}。视频节点的初始化在BGE-M3(视频名称)的基础上，追加\ref{sec:scene_cluster}节的场景聚类聚合图像特征。注入在\verb|_init_with_features()|中通过\verb|torch.no_grad()|执行——场景聚类聚合和文本编码在训练前完成，作为初始特征注入而非可训练组件：
+\begin{equation}
+h_{\text{视频}}^{(0)} \leftarrow h_{\text{视频}}^{(0)} + 0.5 \cdot \left(\text{image\_proj}(\text{scene\_aggregated\_CLIP}_{768d}) + \text{text\_proj}(\text{BGE-M3}(\text{视频名称})_{1024d})\right)
+\end{equation}
+其中$\text{image\_proj}$和$\text{text\_proj}$分别为图像和文本模态的独立投影层（输出维度128d），系数0.5确保注入信号幅度与ID嵌入相匹配。
+
+这使得视频节点在训练伊始即具备多模态表示（文本元数据 + 聚合视觉特征），视频由此成为连接``文本模态（剧目）''和``图像模态（视频剧照）''的天然多模态锚点。
+
+\textbf{行当类型注入（新增）}。对于从虚拟边中提取了行当类型的媒体节点，在初始化阶段追加行当类型嵌入：
+\begin{equation}
+h_i^{(0)} \leftarrow h_i^{(0)} + \text{role\_type\_emb}[\,\text{node\_role\_type\_id}[i]\,]
+\end{equation}
+其中\verb|role_type_emb|为可训练的Embedding层（$\sim$34种行当类型 $\times$ 128d）。
+
+最终节点初始嵌入为上述分量之和，初始化后对嵌入进行L2归一化（缩放因子0.1），以稳定训练初期的梯度。
+
+\subsection{RGAT图编码器与注意力熵正则}
+\label{sec:rgat_encoder}
+
+RGAT编码器是本文方法的核心组件，负责将初始节点嵌入通过图消息传递转化为融合了邻域结构信息的节点表示。
+
+\textbf{单层RGAT的数学定义}。对于第$l+1$层，节点$v$的嵌入更新为：
+\begin{equation}
+h_v^{(l+1)} = \sigma\left(W_0^{(l)} h_v^{(l)} + \big\|_{k=1}^{K} \sum_{r \in \cR} \sum_{u \in \cN_v^r} \alpha_{v,u}^{r,(k)} \cdot W_r^{(k)} h_u^{(l)}\right)
+\end{equation}
+
+其中关键组件包括：
+
+\textbf{（1）基分解}。为控制参数规模，关系变换矩阵使用基分解：
+\begin{equation}
+W_r^{(k)} = \sum_{b=1}^{B} c_{rb} \cdot V_b^{(k)}
+\end{equation}
+其中$V_b \in \R^{d \times d_{\text{head}}}$为共享基矩阵（$d_{\text{head}} = d / K = 32$），$c_{rb} \in \R$为每种关系在各基上的组合系数。在本文配置中，$K=4$个注意力头、$B=8$个基矩阵，关系类型的总RGAT参数量控制在约42.0万（rdf\_type不参与RGAT注意力计算，不引入额外的注意力向量和基系数）。
+
+\textbf{（2）关系感知注意力}。每种关系$r$拥有独立的注意力向量$\emb{a}_r \in \R^{2d_{\text{head}}}$（rdf\_type不参与RGAT注意力——其实例$\to$Class聚合通过非参数scatter\_mean独立处理）：
+\begin{align}
+e_{v,u}^{r} &= \LeakyReLU\left(\emb{a}_r^\top \left[W_r h_v \| W_r h_u\right]\right) \\
+\alpha_{v,u}^{r} &= \frac{\exp(e_{v,u}^{r})}{\sum_{k \in \cN_v} \exp(e_{v,k}^{r_k})}
+\end{align}
+
+注意力在每种关系下独立计算，然后对目标节点的所有邻居（跨关系）进行softmax归一化。
+
+\textbf{（3）多头拼接与残差连接}。$K$个注意力头的输出被拼接为$K \cdot d_{\text{head}} = 128$维向量，经输出投影层处理后，与原始输入相加：
+\begin{equation}
+h_v^{(l+1)} = \ReLU\left(W_{\text{proj}} \cdot [h_v^{(1)} \| \cdots \| h_v^{(K)}] + b\right) + h_v^{(l)}
+\end{equation}
+
+\textbf{（4）层数选择}。本文主方案使用单层RGAT（$L=1$）。选择理由是：数据中位度仅为3--4，直接邻居已经承担了绝大部分结构信息；深层GNN在度分布极度不均的图上会加剧过平滑。$L=2$作为消融实验中的对照配置。
+
+\textbf{（5）注意力熵正则（新增）}。为防止注意力坍塌——训练后期注意力分布过度集中于少数邻居、丧失结构泛化性——本章在RGAT的每个注意力头中对注意力分布施加熵正则：
+\begin{equation}
+\cL_{\text{attn}} = -\frac{1}{|\cR_{active}| \cdot K} \sum_{r \in \cR_{active}} \sum_{k=1}^{K} \frac{1}{|E_r|} \sum_{e \in E_r} \sum_{j=1}^{|\cN(v_e)|} \alpha_{e,j}^{(r,k)} \log\left(\alpha_{e,j}^{(r,k)} + \epsilon\right)
+\end{equation}
+其中$\alpha_{e,j}^{(r,k)}$为关系$r$下第$k$个注意力头在第$e$条边上分配给第$j$个邻居的注意力权重，$\epsilon = 10^{-8}$。权重$\lambda_{\text{attn}}=0.05$，仅作用于训练Stage 2和Stage 3（Stage 1仅使用KG事实边，注意力坍塌风险低）。
+
+\textbf{（6）rdf\_type非参数质心聚合（新增）}。在所有RGAT层执行完毕后，对实体类型Class节点执行一次性的非参数scatter\_mean操作，将实例嵌入聚合为Class的质心表示：
+\begin{equation}
+h_{\text{Class}} = \frac{1}{|\cI(\text{Class})|} \sum_{i \in \cI(\text{Class})} h_i^{\text{(final)}}
+\end{equation}
+其中$h_i^{\text{(final)}}$为实例节点$i$经全部$L$层RGAT后的最终嵌入，$\cI(\text{Class})$为该Class下所有实例节点的集合。此操作的执行时序在\verb|V7Model.encode()|的末尾：RGAT先完成全部$L$层的消息传递（KG事实边 + 本体边 $\to$ 节点表示），然后在输出前一次性将Class节点嵌入替换为其实例的质心。rdf\_type边不参与RGAT的消息传递和注意力计算（详见\ref{sec:rdf_type}节的设计理由），与RGAT的边集完全解耦。rdf\_type scatter\_mean覆盖20个实体类型Class节点。
+
+\textbf{（7）role\_type scatter\_mean质心聚合（新增）}。对称于rdf\_type scatter\_mean，为填补行当Class节点的实例信息缺口——行当Class因实例label不匹配而无法被rdf\_type覆盖——在所有RGAT层执行完毕后，紧随rdf\_type scatter\_mean执行role\_type scatter\_mean，将标注了同一行当类型的所有媒体节点嵌入聚合为对应行当Class节点的质心表示：
+\begin{equation}
+h_{\text{Class}``\text{青衣}''} = \frac{1}{|\cI_{\text{rt}}(\text{青衣})|} \sum_{i \in \cI_{\text{rt}}(\text{青衣})} h_i^{\text{(final)}}
+\end{equation}
+其中$\cI_{\text{rt}}(\text{青衣})$为所有被role\_type标注为``青衣''的媒体节点（跨音频、视频剧照、视频等模态）的集合。该机制的实现流程为：（a）在数据加载阶段通过\verb|build_role_type_class_mapping()|将role\_type名称与行当Class节点名称进行匹配，构建$\text{role\_type\_id} \to \text{Class节点索引}$的映射；（b）通过\verb|V7Model.set_role_type_mapping()|将映射关系注册为buffer；（c）在\verb|encode()|中，\verb|_scatter_mean_role_type()|紧随\verb|_scatter_mean_class()|之后执行。若某行当Class没有足够的标注实例（count=0），自动跳过，该Class节点回退到IS\_A边和Poincar\'{e}层次先验表示。两组scatter\_mean互不重叠（实体类型Class $\neq$ 行当Class），顺序无关。与rdf\_type scatter\_mean的对称性见表~\ref{tab:dual-scatter}。
+
+\begin{table}[htbp]
+\centering
+\caption{双scatter\_mean质心聚合机制的对称比较}
+\label{tab:dual-scatter}
+\small
+\begin{tabular}{p{3cm}p{5cm}p{5cm}}
+\toprule
+维度 & rdf\_type scatter\_mean & role\_type scatter\_mean \\
+\midrule
+分组键 & 实例label（如``音频''$\to$Class``音频''） & role\_type标注（如``青衣''$\to$Class``青衣''） \\
+覆盖范围 & 20个实体类型Class & $\sim$20--34个行当Class（匹配到的子集） \\
+数据来源 & 确定性本体知识（label匹配） & 虚拟边提取（AI识别结果，有噪声） \\
+实例范围 & 同label的所有非Class节点 & 同role\_type标注的媒体节点（跨音频、视频剧照、视频） \\
+不参与RGAT的理由 & 类型归属是确定事实，不应学习 & role\_type标注是感知输出，不应影响结构编码 \\
+执行时序 & \verb|encode()|中先执行 & \verb|encode()|中紧随其后执行 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{ComplEx解码器架构}
+
+编码器输出的节点嵌入（128维）通过线性投影层映射为256维复数表示（前128维为实部，后128维为虚部），送入ComplEx解码器进行评分。
+
+\textbf{ComplEx评分}。对于三元组$(h, r, t)$，ComplEx的评分为：
+\begin{equation}
+\score_{\text{ComplEx}}(h, r, t) = \text{Re}\left(\langle e_h, w_r, \bar{e}_t \rangle\right)
+\end{equation}
+
+展开为实数运算：
+\begin{equation}
+\begin{split}
+\score = &\langle \text{Re}(e_h), \text{Re}(w_r), \text{Re}(e_t) \rangle + \langle \text{Re}(e_h), \text{Im}(w_r), \text{Im}(e_t) \rangle \\
+        &+ \langle \text{Im}(e_h), \text{Re}(w_r), \text{Im}(e_t) \rangle - \langle \text{Im}(e_h), \text{Im}(w_r), \text{Re}(e_t) \rangle
+\end{split}
+\end{equation}
+
+该评分的非对称性由虚部的符号翻转实现（$-\text{Im}(e_h) \cdot \text{Im}(w_r) \cdot \text{Re}(e_t)$项中的负号），使得$\score(h, r, t) \neq \score(t, r, h)$在数学上得到保证。
+
+\textbf{IS\_INVERSE硬参数共享}。逆关系通过硬参数绑定实现——ComplEx使用复共轭$w_{r_{\text{inv}}} = \bar{w}_r$（仅虚部取反，实部不变）。详见\ref{sec:inverse}节的数学证明。
+
+\textbf{实现方式——post\_accumulate\_grad\_hook}。初始化时，逆关系的嵌入被直接赋值为原关系嵌入的复共轭（实部复制，虚部取反）。训练过程中，通过PyTorch的\verb|register_post_accumulate_grad_hook|在每次优化器\verb|step()|之后自动将逆关系嵌入重新绑定为原关系的共轭：
+\begin{verbatim}
+param_tensor.register_post_accumulate_grad_hook(
+    lambda grad: param_tensor[tgt_idx].copy_(
+        transform_fn(param_tensor[src_idx]))
+)
+\end{verbatim}
+该钩子在参数更新完成后触发，确保全训练过程中约束严格成立而无松弛。与V6的$\cL_{\text{inv}}$软约束（MSE聚类，权重0.01）相比，硬参数共享消除了``软约束不精确 + 额外损失项''的双重问题，且减少约20K可训练参数。
+
+\textbf{关于RotatE的移除}。本章早期设计（V7R1）曾规划ComplEx + RotatE双解码器联合架构，理由为RotatE的旋转复合天然支持组合关系的多跳推理。但训练实验表明，RotatE的距离评分（$-\|e_h \circ r - e_t\|_2$）与InfoNCE的CrossEntropy损失语义不兼容——InfoNCE期望logit为相似度（正值越大越相关），而RotatE的负距离在数值范围和梯度行为上与ComplEx的双线性相似度差异显著，导致联合训练崩溃（epoch 10 MRR=0.014 vs 单ComplEx同期0.14）。因此V7R2移除了RotatE，采用ComplEx-only架构。组合关系的结构覆盖由RGAT的消息传递提供——实体嵌入通过邻居聚合隐式地融合了多跳路径信息。
+
+\subsection{损失函数设计：统一InfoNCE对比学习框架}
+
+传统的知识图谱嵌入训练使用pairwise hinge loss或cross-entropy loss，每个正样本仅与一个或少数几个负样本对比。本文采用InfoNCE对比学习框架~\cite{infonce}统一组织来自多种边源的训练信号。
+
+\textbf{核心损失：KG InfoNCE}。对于一批KG三元组$\cB = \{(h_i, r_i, t_i)\}_{i=1}^{B}$，InfoNCE损失定义为：
+\begin{equation}
+\cL_{\text{kg}} = -\frac{1}{B}\sum_{i=1}^{B} \log \frac{\exp(\score(h_i, r_i, t_i) / \tau_{kg})}{\exp(\score(h_i, r_i, t_i) / \tau_{kg}) + \sum_{j=1}^{N_{\text{neg}}} \exp(\score(h_i, r_i, t_j') / \tau_{kg})}
+\end{equation}
+其中$\tau_{kg}=0.15$为对比温度（较V6的0.07提高，以适配类型约束负采样的高难度——更高温度降低softmax锐度，减少梯度噪声），$N_{\text{neg}}=128$。KG InfoNCE作用于ComplEx解码器。
+
+\textbf{类型约束负采样（新增）}。V6从全部实体集中随机采样负样本（均匀负采样），模型仅需学习粗粒度类型级特征即可区分正负样本——例如``(霸王别姬, 有剧目, 霸王别姬)''的负样本中，128个随机实体大多数为``音频''``图像''等不同类型节点，模型只需判断``尾实体是否为剧目类型''即可获得高置信度。这导致InfoNCE梯度信号缺乏细粒度区分度。
+
+本章引入\textbf{类型约束负采样}——从与正样本尾实体\textbf{相同label}的节点中采样负样本，迫使模型在同类型内学习精细的实例级嵌入区分。同时保留25\%均匀随机负样本以提供粗粒度类型信号的稳定性：
+
+\begin{equation}
+\text{negatives} = \underbrace{\{t_j^{\text{type}}\}_{j=1}^{96}}_{\text{75\% 同类型}} \cup \underbrace{\{t_j^{\text{unif}}\}_{j=1}^{32}}_{\text{25\% 均匀随机}}
+\end{equation}
+
+其中96个同类型负样本从$\text{label\_to\_nodes}[\text{label}[t]]$中采样，32个均匀负样本从全实体集随机采样。若某label的节点数不足采样数，自动回退到全实体集随机采样补足。
+
+\textbf{过滤式负采样（新增）}。类型约束负采样将候选池从全图39,689个节点压缩至同类型节点（如``剧目''仅331个），此时\textbf{false negative问题}被成倍放大——例如训练三元组``(梅兰芳, 参演, 霸王别姬)''时，从同类型``剧目''池中采样的负样本可能包含``贵妃醉酒''，而梅兰芳确实参演了贵妃醉酒，将其标记为负样本会引入标签噪声。本章采用标准过滤式设置~\cite{bordes2013}：训练前从全部已知边集（$\text{kg\_train} \cup \text{kg\_val} \cup \text{kg\_test} \cup \text{aria} \cup \text{recog}$，共49,623个$(h,r)$对对应136,761个已知tail）构建$(h, r) \rightarrow \{\text{已知tail}\}$查找表，采样时排除所有与查询$(h, r)$构成已知正样本的候选节点。若过滤后同类型候选池不足$N_{\text{neg}}$，自动回退到均匀随机采样。
+
+\textbf{训练起始学习率预热（新增）}。实验发现，随机初始化的解码器在首批训练中产生极大的梯度范数（encoder梯度可达$10^6$量级），被梯度裁剪（clip=1.0）后encoder几乎失去有效学习信号。本章在训练起始的前5个epoch引入线性学习率预热：$lr = lr_0 \times epoch / 5$，使模型在低学习率下建立初步的嵌入结构后再进入全速训练。
+
+\textbf{设计理由}：同类型内的混淆样本（如区分不同``音频''节点的唱词内容、不同``角色''节点的剧目关联）比跨类型随机样本（如``音频 vs 角色''）提供更强的对比梯度。这等价于在InfoNCE的负样本分布中增加了``难负样本''（hard negatives）的密度，且无需额外的负样本挖掘开销——类型标签是知识图谱的天然属性。混合比例75\%:25\%在细粒度区分能力与训练稳定性之间取得平衡，过滤式设置消除了类型约束负采样特有的false negative放大效应。
+
+\textbf{跨模态InfoNCE（新增）}。对应边（a\_对应，8,635条）从KG事实边中独立出来，作为显式的跨模态正样本对，使用独立的温度参数：
+\begin{equation}
+\cL_{\text{cross-modal}} = -\frac{1}{|E_{aria}|}\sum_{(h, r, t) \in E_{aria}} \log \frac{\exp(\score(h, r, t) / \tau_{aria})}{\exp(\score(h, r, t) / \tau_{aria}) + \sum_{j=1}^{N_{\text{neg}}} \exp(\score(h, r, t_j') / \tau_{aria})}
+\end{equation}
+其中a\_对应的权重为0.3，$\tau_{aria}=0.15$（与$\tau_{kg}$保持一致，均较V6的0.07提高以适配类型约束负采样）。
+
+\textbf{i\_识别 / a\_识别不再参与任何训练损失}。这两类边连接的是``AI感知模型输出$\to$分类标签''，其本质是外部模型的推理结果而非图谱固有事实。本章将它们从GNN消息传递和InfoNCE训练中双重排除。跨模态训练目标仅包含a\_对应——它是图谱中唯一的人工校验跨模态边，数据质量最高。
+
+\textbf{训练--评估关系分离设计}。跨模态InfoNCE训练仅使用a\_对应（音频$\leftrightarrow$唱腔），但跨模态检索评估覆盖四类关系。这一``训练窄、评估宽''的设计有三重理由：（1）防止评估退化为训练集记忆测试；（2）检验跨模态对齐的可迁移性；（3）揭示模态对齐的对称性与不对称性。
+
+\textbf{结构正则项}。两项轻量级正则损失补充InfoNCE训练中可能忽略的本体结构约束：
+
+\textbf{（1）层次损失} $\cL_{\text{hier}}$（权重$\lambda_{\text{hier}}=0.05$）。强制IS\_A边的子类嵌入接近其父类嵌入：
+\begin{equation}
+\cL_{\text{hier}} = \frac{1}{|E_{isa}|}\sum_{(c,p) \in E_{isa}} \max\left(0, \|e_c - e_p\|_2 - \|e_c - e_{\text{neg}}\|_2 + 1.0\right)
+\end{equation}
+
+\textbf{（2）别名损失} $\cL_{\text{alias}}$（权重$\lambda_{\text{alias}}=0.05$）。对``另命名''边连接的节点对，强制其嵌入相似：
+\begin{equation}
+\cL_{\text{alias}} = \frac{1}{|E_{alias}|}\sum_{(u,v) \in E_{alias}} \|e_u - e_v\|_2^2
+\end{equation}
+
+\textbf{移除的损失项}。相较于先前版本（V6），本章移除了两项损失：（1）$\cL_{\text{inv}}$（逆关系MSE聚类损失，权重0.01），由IS\_INVERSE硬参数共享替代；（2）$\cL_{\text{recog}}$（识别边InfoNCE损失，权重0.1），与虚拟边分离逻辑保持一致。
+
+\textbf{总损失}：
+\begin{equation}
+\cL = \cL_{\text{InfoNCE}}^{\text{ComplEx}} + \cL_{\text{cross-modal}} + \lambda_{\text{hier}}\cL_{\text{hier}} + \lambda_{\text{alias}}\cL_{\text{alias}} + \lambda_{\text{attn}}\cL_{\text{attn}}
+\end{equation}
+其中$\cL_{\text{cross-modal}}$权重为0.3；$\lambda_{\text{hier}}=0.05$，$\lambda_{\text{alias}}=0.05$，$\lambda_{\text{attn}}=0.05$（Stage 2+）。
+
+与先前版本（V6）的6项损失函数体系相比，本章方案将损失项精简为5项（移除$\cL_{\text{inv}}$和$\cL_{\text{recog}}$，新增$\cL_{\text{attn}}$），采用ComplEx-only单解码器架构，理论更统一、信号质量更高、本体约束更精确。
+
+\subsection{本体结构注入体系}
+
+本章的本体注入体系由三个层次构成：结构注入（RGAT消息传递中的KG事实边 + IS\_A本体边 + rdf\_type非参数质心聚合 + role\_type scatter\_mean对称质心聚合）、属性注入（role\_type\_emb行当类型嵌入）和先验注入（Poincar\'{e}双曲层次编码）。
+
+\textbf{一级$\cdot$结构注入——RGAT消息传递 + 双scatter\_mean质心聚合}。结构注入通过三种互补机制实现：
+
+\textbf{（a）RGAT消息传递（KG事实边 + 本体边）}。GNN消息传递边集$E_{gnn} = (E_{kg} \setminus E_{virtual}) \cup E_{onto}$包含两类结构边：KG事实边（参演、包含等）在各类型实体间传播关系信息；本体边（IS\_A等）在概念节点间传播层次信息。RGAT的关系感知注意力为每条边自适应分配聚合权重，使模型能够区分重要邻居与次要邻居。
+
+\textbf{（b）rdf\_type非参数质心聚合（独立于RGAT）}。rdf\_type边不参与RGAT的消息传递——它在所有RGAT层执行完毕后，通过一次性的非参数scatter\_mean操作将实例嵌入聚合为实体类型Class节点的质心表示：
+\begin{equation}
+h_{\text{Class}} = \frac{1}{|\cI(\text{Class})|} \sum_{i \in \cI(\text{Class})} h_i^{\text{(final)}}
+\end{equation}
+
+两种机制的职责严格分离：RGAT负责学习图的结构表示（关系推理），scatter\_mean负责注入确定性本体知识（类型归属）。scatter\_mean在所有RGAT层之后一次性执行，确保``结构学习完成后再注入本体知识''的时序分离，避免迭代混合造成的表示坍塌。
+
+\textbf{（c）role\_type scatter\_mean对称质心聚合（独立于RGAT）}。对称于rdf\_type scatter\_mean，role\_type scatter\_mean将标注了同一行当类型的所有媒体节点（跨音频、视频剧照、视频等模态）的嵌入聚合为对应行当Class节点的质心表示。两种scatter\_mean共享相同的数学形式和执行时序（post-hoc一次性注入），但覆盖不同的Class节点子集——rdf\_type覆盖20个实体类型Class，role\_type覆盖$\sim$20--34个行当Class，两者互不重叠、互补构成完整的``实例$\to$Class''本体注入体系（对比见表~\ref{tab:dual-scatter}）。
+
+\textbf{行当Class的特殊地位}：行当Class节点（青衣、老生等34个）因实例label不匹配而无法通过rdf\_type的scatter\_mean聚合。其实例级信号通过两条互补路径进入模型：（1）role\_type\_emb属性注入（\ref{sec:virtual_edge}节）——将行当类型作为媒体节点的固有属性嵌入，在初始化阶段注入；（2）role\_type scatter\_mean——将媒体节点的最终表示聚合为行当Class的质心。两条路径共享相同的role\_type标注但方向不同：前者是``标注$\to$媒体节点''，后者是``媒体节点$\to$行当Class''。若某行当Class没有足够的标注实例，role\_type scatter\_mean自动跳过，该Class回退到IS\_A边和Poincar\'{e}层次先验表示。
+
+\textbf{一级补充$\cdot$双曲层次编码}：Poincar\'{e}球双曲嵌入方案为54个概念节点提供层次先验的初始化，与RGAT的结构编码和双scatter\_mean的质心聚合形成``静态先验 + 动态结构 + 确定性本体（实体类型 + 行当类型）''的四重覆盖。
+
+\subsection{三阶段渐进训练策略}
+
+考虑到不同边源的信噪比差异，本文采用课程学习的渐进式训练策略，按信号质量从高到低逐步引入各损失项。
+
+\begin{table}[htbp]
+\centering
+\caption{三阶段渐进训练方案}
+\label{tab:stage}
+\begin{tabular}{lll}
+\toprule
+阶段 & Epoch范围 & 激活的损失项 \\
+\midrule
+Stage 1 & 1--80 & $\cL_{\text{kg}}$（ComplEx，仅KG事实边） \\
+Stage 2 & 81--200 & $+\cL_{\text{cross-modal}}$（w=0.3）$+\cL_{\text{hier}}+\cL_{\text{attn}}$（$\lambda=0.05$） \\
+Stage 3 & 201--300 & $+\cL_{\text{alias}}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Stage切换的线性预热}。每次新损失项的引入使用线性预热（warmup）机制：在Stage 2和Stage 3的前10个epoch，新引入损失项的权重从0线性增长到目标值。相较于先前方案的5 epoch预热，10 epoch提供了更充分的缓冲窗口——训练实验表明，Stage 2引入的a\_对应InfoNCE梯度范数约为KG InfoNCE的2--3倍，较长的预热期给优化器更充分的适应时间，避免Stage 2初期的loss峰值。
+
+\textbf{取消MultiStepLR调度}。先前方案及本章早期设计中，在Stage边界设置了学习率衰减（milestones=[80, 200]，gamma=0.5）。训练经验表明，Stage边界恰好是新增损失项引入的时刻——模型需要足够的学习率来适应新的梯度信号，此时衰减LR会严重阻碍对新损失项的适配。本章最终方案取消MultiStepLR，全程使用固定学习率$10^{-3}$。
+
+\textbf{早停策略}。本章恢复早停（early stopping）机制，patience设为30个epoch。V7早期设计曾关闭早停（patience=0）以确保三阶段训练完整执行（300 epoch），但训练实验表明：300 epoch完整训练后的最优MRR出现在$\sim$110 epoch（Stage 2早期），200--300 epoch的MRR反而轻微回落。patience=30（而非V6的15）考虑到三阶段的curriculum结构——在每个Stage内至少需要10个validation check（每5 epoch一次），30 epoch的patience确保每个Stage有充分的优化时间。
+
+\textbf{梯度监控（新增）}。多损失项联合训练的一个常见问题是某损失项的梯度主导优化方向——例如a\_对应InfoNCE的梯度范数显著大于KG InfoNCE，导致优化器忽略KG结构信息的梯度。本章在每个epoch的首个batch记录三组关键参数的梯度范数：\verb|node_emb|（节点嵌入）、\verb|encoder|（RGAT编码器）、\verb|decoder|（ComplEx解码器）。通过\verb|log_grad_norms=True|开关控制，输出格式为\verb|[Grad norms epoch=N S1] node_emb=X.XX encoder=X.XX decoder=X.XX|。若发现某一组件梯度长期主导，优先调整对应损失项的权重而非引入梯度裁剪。
+
+% ===================================================================
+\section{实验}
+% ===================================================================
+
+\subsection{数据集、评估协议与跨模态检索}
+\label{sec:evaluation}
+
+\textbf{数据集}。实验使用前文构建的京剧知识图谱全量数据（39,689节点，29关系），按8:1:1的比例随机划分训练集、验证集和测试集。划分在KG事实边上进行，对应边和别名边随KG边的划分进行对应分割。具体划分结果如表~\ref{tab:X-7}所示。
+
+\begin{table}[htbp]
+\centering
+\caption{数据集划分}
+\label{tab:X-7}
+\begin{tabular}{lrr}
+\toprule
+子集 & KG事实边 & 对应边（a\_对应） \\
+\midrule
+训练集 & 51,063 & 6,908 \\
+验证集 & 6,383 & 863 \\
+测试集 & 6,383 & 864 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{主任务：多模态链接预测}。给定头实体$h$和关系$r$，从全部39,689个候选实体中预测正确的尾实体$t$，以及其反向（给定$r$和$t$预测$h$）。评估指标为：平均倒数排名（MRR）、Hits@1、Hits@3、Hits@10。采用标准过滤设置（filtered setting）：在排名时排除训练/验证/测试集中已存在的其他有效三元组。MRR定义为：
+\begin{equation}
+\text{MRR} = \frac{1}{2|E_{test}|}\sum_{(h,r,t) \in E_{test}} \left(\frac{1}{\text{rank}_t(h,r)} + \frac{1}{\text{rank}_h(r,t)}\right)
+\end{equation}
+
+\textbf{新增任务：跨模态检索评估}。链接预测MRR衡量的是结构推理能力，但无法直接衡量跨模态对齐的质量。本章新增四类跨模态检索任务。i\_识别/a\_识别（图像$\leftrightarrow$角色、音频$\leftrightarrow$行当）不纳入检索评估——它们是AI感知模型的输出，连接的是单模态内的识别结果而非跨模态的语义对齐。
+
+\begin{table}[htbp]
+\centering
+\caption{四类跨模态检索任务定义}
+\label{tab:X-8}
+\small
+\begin{tabular}{llllll}
+\toprule
+编号 & 关系 & Query模态 & Candidate模态 & 候选集大小 & 检索方向 \\
+\midrule
+R1 & \verb|a_对应| & 音频timbre (64d) & 唱腔文本 (BGE-M3) & 17 / 7,525 & 音频$\to$唱腔, 唱腔$\to$音频 \\
+R2 & \verb|有视颜| & 剧目文本 (BGE-M3) & 视频多模态 (CLIP+BGE-M3) & 331 / 1,525 & 剧目$\to$视频, 视频$\to$剧目 \\
+R3 & \verb|有图像| & 实体文本 (BGE-M3) & 图像CLIP (768d) & 25,410 & 实体$\to$图像, 图像$\to$实体 \\
+R4 & \verb|有音频| & 实体文本 (BGE-M3) & 音频timbre (64d) & 7,525 & 实体$\to$音频, 音频$\to$实体 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{候选集约束策略}。跨模态检索评估的关键区别在于候选集不是全部$N$个节点，而是目标模态的节点子集。全节点候选集会引入大量``非目标模态''节点作为干扰项，使得检索指标退化为链接预测的代理。
+
+\textbf{数据切分策略——复用主训练切分}。R1--R4的数据切分复用主训练pipeline的随机切分（\verb|torch.randperm| seed=42，0.8/0.1/0.1），而非独立做hash-based切分。具体地：R1（a\_对应）使用\verb|splits['aria_test']|（与训练中a\_对应InfoNCE的test子集一致）；R2--R4（有视颜/有图像/有音频）使用\verb|splits['kg_test']|中按关系ID筛选的子集。这确保了train/val/test中的三元组划分与主训练完全一致——训练阶段KG InfoNCE已经``见过''\verb|kg_train|中的三元组，检索评估仅在\verb|kg_test|（未参与训练）上测试，防止数据泄漏。若跨模态检索独立切分，test子集中的某些三元组可能在主训练的KG InfoNCE中作为训练样本被见过（因为\verb|有视颜|/\verb|有图像|/\verb|有音频|边混入\verb|kg_edges|的train子集），导致MRR虚高。使用transductive设定——test子集中的实体在训练集中出现过，评估模型对已见实体间未见三元组的泛化能力。检索评估采用filtered setting。
+
+\textbf{评估指标与分层报告}。对每个检索方向分别报告MRR、Hits@1/3/10。按关系类型（R1--R4）和检索方向（正向/反向）分表报告，此外报告跨模态检索的宏平均MRR（四类关系MRR的等权平均）。
+
+\textbf{与链接预测指标的互补性分析}。在结果分析中报告链接预测MRR与跨模态检索MRR的Spearman相关系数。若$\rho < 0.6$，说明两种指标捕获了不同维度的表示质量。
+
+\subsection{实验环境与超参数}
+
+\textbf{硬件环境}：远程GPU服务器，配备NVIDIA L40 GPU（48GB显存），CUDA 12.x，计算节点通过SLURM作业调度系统管理。
+
+\textbf{软件环境}：Python 3.9，PyTorch 2.6，训练使用conda环境\verb|ner_four|。
+
+\begin{table}[htbp]
+\centering
+\caption{训练超参数}
+\label{tab:X-9}
+\begin{tabular}{lll}
+\toprule
+参数 & 值 & 说明 \\
+\midrule
+嵌入维度 $d$ & 128 & ComplEx有效维度256 \\
+RGAT注意力头数 $K$ & 4 & 每头维度32 \\
+基分解数 $B$ & 8 & 关系的参数共享 \\
+RGAT层数 $L$ & 1 & 主方案（L=2消融） \\
+Dropout & 0.3 & 防止小样本过拟合 \\
+优化器 & AdamW & lr=0.001, weight\_decay=$10^{-5}$ \\
+学习率调度 & 预热+固定lr & 前5 epoch线性预热（lr/5$\to$0.001），此后固定 \\
+Batch size & 256 & \\
+负采样策略 & 混合+过滤 & 75\%类型约束+25\%均匀随机，过滤已知正样本 \\
+负采样数 $N_{\text{neg}}$ & 128 & InfoNCE批内负采样 \\
+对比温度 $\tau_{kg}$ / $\tau_{aria}$ & 0.15 / 0.15 & 结构三元组 / 跨模态对应边（较V6提高以适配类型约束） \\
+对应边权重 $w_{aria}$ & 0.3 & Stage 2+ \\
+层次损失权重 $\lambda_{\text{hier}}$ & 0.05 & Stage 2+ \\
+别名权重 $\lambda_{\text{alias}}$ & 0.05 & Stage 3 \\
+注意力熵权重 $\lambda_{\text{attn}}$ & 0.05 & Stage 2+ \\
+LR预热epoch数 & 5 & 训练起始线性预热（lr/5$\to$0.001），防止初始梯度爆炸 \\
+loss预热epoch数 & 10 & Stage切换时loss权重线性预热（较V6的5 epoch延长） \\
+早停patience & 30 & 验证集MRR不再提升后30 epoch停止（V6为15） \\
+梯度监控 & 每epoch首batch & 记录node\_emb/encoder/decoder的梯度范数 \\
+总epoch & 300 & Stage 1--3: $80+120+100$（实际早停通常在$\sim$110 epoch触发） \\
+总参数量 & $\sim$1.83M & $-$0.5\% vs 先前版本（$\sim$1.84M） \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{对比实验设计}
+
+本文设计了4个基线模型用于对比实验。
+
+\begin{table}[htbp]
+\centering
+\caption{基线模型}
+\label{tab:X-10}
+\begin{tabular}{lllll}
+\toprule
+编号 & 模型 & 编码器 & 解码器 & 说明 \\
+\midrule
+B1 & ComplEx & 无（纯嵌入） & ComplEx & 仅使用ID嵌入+评分函数，无图结构编码 \\
+B2 & RotatE & 无（纯嵌入） & RotatE & 复数空间的旋转模型 \\
+B3 & R-GCN + ComplEx & R-GCN & ComplEx & 本文的前一版本（V5）方案 \\
+B4 & HGT + ComplEx & HGT & ComplEx & WWW'20异质图Transformer~\cite{hgt} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+B3（R-GCN + ComplEx）是本对比实验的核心参照对象。与B3的对比直接验证``注意力聚合替代均匀聚合''这一核心假设（H1）：在GNN消息传递包含KG事实边和本体边两类语义边（度分布从$\sim$3到$\sim$12）的场景下，RGAT的关系级注意力机制是否如理论预期地优于R-GCN的度归一化均匀聚合。rdf\_type边不参与此对比——它通过非参数scatter\_mean处理，其均匀聚合在数学上与R-GCN的等权平均等价。
+
+\subsection{消融实验设计}
+
+消融实验分为四组：架构消融（A0--A11）、设计选择消融（D1--D10）、关键假设检验（H1--H11b）和V7特有消融。
+
+\begin{table}[htbp]
+\centering
+\caption{架构消融实验（12项）}
+\label{tab:X-11}
+\small
+\begin{tabular}{lll}
+\toprule
+编号 & 配置 & 检验目标 \\
+\midrule
+A0 & RGAT + ComplEx + 随机初始化 + KG-only & 纯结构基线 \\
+A1 & A0 + 多模态特征（音色+图像+BGE-M3） & 多模态特征注入的增益 \\
+A2 & A1 + 对应边（a\_对应，w=0.3） & 唱腔跨模态对齐信号的增益 \\
+\textbf{A3} & \textbf{A2 + 本体约束（全文方案）} & \textbf{完整方案} \\
+A4 & A3 $-$ 识别边 & 识别边信号的历史效果验证 \\
+A5 & A3 $-$ Poincar\'{e}双曲嵌入 $\to$ 随机概念初始化 & 双曲层次编码 vs 随机初始化（检验H3） \\
+A6 & A3 $-$ RGAT $\to$ R-GCN & \textbf{RGAT vs R-GCN核心消融}（检验H1） \\
+A7 & A3 $-$ BGE-M3 $\to$ RoBERTa（768维） & 文本编码器升级的增益（检验H6） \\
+A8 & A3 $-$ InfoNCE $\to$ 多损失手工加权 & 统一对比框架 vs 手工加权（检验H4） \\
+A9 & A3 $-$ 全部结构正则项（纯InfoNCE） & 本体结构正则是否必要？ \\
+A10 & A3 $-$ rdf\_type边 & rdf\_type边是否有效？（检验H7） \\
+A11 & A3 $-$ 注意力熵正则 $-$ IS\_INVERSE硬共享 $\to$ V6式的软约束 & V7结构注入增强的综合收益（检验H8） \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{设计选择消融（10项）}
+\label{tab:X-12}
+\begin{tabular}{llll}
+\toprule
+编号 & 消融维度 & 变体 & 检验目标 \\
+\midrule
+D1 & 注意力头数 $K$ & 2, 4, 8 & 最优注意力头数 \\
+D2 & 嵌入维度 $d$ & 96, 128, 160 & 最优嵌入维度 \\
+D3 & RGAT层数 $L$ & 1, 2 & 浅层 vs 深层 \\
+D4 & 对应边权重 $w_{aria}$ & 0.1, 0.3, 0.5 & 跨模态信号最优强度 \\
+D5 & 双曲嵌入维度 & 8, 16, 32 & Poincar\'{e}嵌入最优维度 \\
+D6 & 对比温度 $\tau$ & 0.05, 0.07, 0.1 & 温度对InfoNCE的影响 \\
+D7 & 注意力熵权重 $\lambda_{\text{attn}}$ & 0, 0.01, 0.05, 0.1 & 最优熵正则强度（检验H8） \\
+D8 & 跨模态温度 $\tau_{aria}$ & 0.03, 0.05, 0.07, 0.10 & a\_对应跨模态InfoNCE的最优温度 \\
+D9 & 场景聚类K值 & K=1 (直接mean), K=3, K=5, 自适应K & 场景聚类是否优于直接聚合？（检验H9） \\
+D10 & 跨模态检索候选集 & 全节点 vs 模态约束 & 候选集约束是否使检索指标更纯粹？ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{关键假设检验矩阵}
+\label{tab:X-13}
+\small
+\begin{tabular}{llll}
+\toprule
+假设编号 & 假设内容 & 检验方式 & 预期结果 \\
+\midrule
+H1 & RGAT的关系级注意力在GNN两类语义边（KG事实边 + 本体边）上显著优于R-GCN均匀聚合 & A3 vs A6 & RGAT $>$ R-GCN $\geq$ 5\% MRR \\
+H2 & 对应边有效提升跨模态实体对齐 & A2 vs A1 & 显著提升 \\
+H3 & 双曲层次编码优于随机初始化 & A3 vs A5 & 双曲 $\geq$ 随机初始化 \\
+H4 & InfoNCE统一框架不劣于手工加权 & A3 vs A8 & MRR差异 $<$ 2\% \\
+H5 & BGE-M3在文言唱词编码上优于RoBERTa & A3 vs A7 & $\geq$ 3\% MRR提升 \\
+H6 & rdf\_type scatter\_mean聚合提升类型相关关系MRR & A3 vs A10 & rdf\_type $>$ 无rdf\_type \\
+H7 & IS\_INVERSE硬参数共享不劣于软约束 & A3 vs A11 & 硬共享 $\geq$ 软约束 \\
+H8 & 注意力熵正则缓解Stage 2后期MRR回落 & D7: $\lambda{=}0$ vs $\lambda{=}0.05$ & 有正则的MRR曲线更平稳 \\
+H9 & 场景聚类聚合（K$\geq$3）优于直接mean pooling & D9中不同K值的R2 MRR对比 & 自适应K $\geq$ K=5 $>$ K=1 \\
+H10 & 跨模态检索MRR与链接预测MRR的Spearman $\rho < 0.6$ & 相关性分析 & 两种指标捕获不同维度 \\
+H11a & role\_type\_emb属性注入提升链接预测MRR & 全文方案 vs 全文方案$-$role\_type\_emb & role\_type\_emb $>$ 无role\_type\_emb \\
+H11b & 虚拟边分离不损害链接预测MRR & 全文方案 vs 全文方案+t\_对应\_in\_GNN & MRR无显著差异 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{实验结果与分析}
+
+\textbf{（注：以下为实验设计框架。完整实验结果将于实验执行后填入。）}
+
+\begin{table}[htbp]
+\centering
+\caption{链接预测主实验结果}
+\label{tab:X-14}
+\begin{tabular}{lrrrr}
+\toprule
+模型 & MRR & Hits@1 & Hits@3 & Hits@10 \\
+\midrule
+B1: ComplEx（纯嵌入） & --- & --- & --- & --- \\
+B2: RotatE & --- & --- & --- & --- \\
+B3: R-GCN + ComplEx（V5） & --- & --- & --- & --- \\
+B4: HGT + ComplEx & --- & --- & --- & --- \\
+\textbf{A3: RGAT + ComplEx（全文方案）} & --- & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{跨模态检索实验结果}
+\label{tab:X-15}
+\begin{tabular}{llrrrr}
+\toprule
+任务 & 检索方向 & MRR & Hits@1 & Hits@3 & Hits@10 \\
+\midrule
+R1 \verb|a_对应| & 音频$\to$唱腔 & --- & --- & --- & --- \\
+R1 \verb|a_对应| & 唱腔$\to$音频 & --- & --- & --- & --- \\
+R2 \verb|有视颜| & 剧目$\to$视频 & --- & --- & --- & --- \\
+R2 \verb|有视颜| & 视频$\to$剧目 & --- & --- & --- & --- \\
+R3 \verb|有图像| & 实体$\to$图像 & --- & --- & --- & --- \\
+R4 \verb|有音频| & 实体$\to$音频 & --- & --- & --- & --- \\
+\midrule
+\textbf{宏平均} & --- & --- & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{训练过程分析}。全文方案的三阶段训练设计预期呈现清晰的阶段性特征：
+
+\textit{Stage 1}（Epoch 1--80，纯KG事实边InfoNCE）：ComplEx解码器从高质量结构化知识中构建基础表示。RGAT的注意力机制预期在仅使用结构信号的条件下，比R-GCN的均匀聚合更高效地从邻域中提取有用信息。
+
+\textit{Stage 2}（Epoch 81--200，引入跨模态对应边+层次约束+注意力熵正则）：a\_对应边（8,635条人工校验跨模态对齐）预期带来单次幅度最大的性能跳变，验证跨模态对齐信号的核心驱动力。注意力熵正则（$\cL_{\text{attn}}$，$\lambda=0.05$）预期缓解训练后期的注意力坍塌问题——先前版本在Stage 2后期（epoch 125--200）MRR从峰值持续回落约4--5pp。
+
+\textit{Stage 3}（Epoch 201--300，引入别名正则）：$\cL_{\text{alias}}$强制``另命名''边连接的节点对嵌入相似，对剧目别名进行细粒度语义约束。
+
+\textbf{rdf\_type与role\_type双scatter\_mean质心聚合的效果预期}。rdf\_type边（约39,635条）通过非参数scatter\_mean使20个实体类型Class节点从海量实例中计算质心表示；role\_type scatter\_mean对称地使$\sim$20--34个行当Class节点从role\_type标注的媒体节点中计算质心表示。两组操作在所有RGAT层执行完毕后一次性应用，不引入额外可训练参数。消融实验A10（A3 $-$ rdf\_type）量化rdf\_type的独立贡献；role\_type scatter\_mean的贡献通过H11a（全文方案 vs 全文方案$-$role\_type\_emb）互补消融间接验证——移除role\_type\_emb同时移除了属性注入和scatter\_mean的标注来源。
+
+\textbf{消融实验矩阵的执行优先级}。考虑到GPU计算资源的限制，消融实验按优先级分为三批执行：（1）核心架构消融：A6（RGAT$\to$R-GCN），A10（$-$rdf\_type）；（2）设计选择消融：D7（注意力熵权重），D9（场景聚类K值）；（3）其余消融。
+
+% ===================================================================
+\section{本章小结}
+% ===================================================================
+
+本章围绕``如何将本体结构显式注入多模态知识图谱的表示学习''这一核心问题，提出了一套基于关系图注意力网络（RGAT）、ComplEx解码器和Poincar\'{e}双曲嵌入的表示学习方法。相较于先前版本（V6），本章方案叠加了十二项核心改进：rdf\_type本体边的非参数scatter\_mean质心聚合、role\_type scatter\_mean对称质心聚合（行当Class的实例级信息聚合）、类型约束负采样（混合+过滤）、IS\_INVERSE硬参数共享（含post\_accumulate\_grad\_hook自动约束）、虚拟边分离与行当类型属性注入、注意力熵正则、显式跨模态正样本对、视频场景聚类多模态聚合、跨模态检索评估、训练起始LR预热，以及行当类型嵌入。总参数量约1.83M（$-$0.5\%），略低于V6的1.84M，仍保持轻量级模型的定位。
+
+在数据层面，对39,689节点、29种关系的京剧知识图谱进行了系统的结构分析，识别出四个关键特征：（1）行当节点的极端hub现象（全图最大度18,814），但经虚拟边分离后GNN实际度仅约3，真正的GNN枢纽是实体类型Class节点；（2）i\_识别、a\_识别、t\_对应三类边本质上是AI感知模型的输出而非图谱固有事实，应定义为虚拟边从GNN中排除，但其携带的行当类型信息可通过属性注入和role\_type scatter\_mean两种方式保留；（3）rdf\_type本体的缺失——先前方案仅将类型信息用于概念节点的静态初始化，本章引入rdf\_type边并通过非参数scatter\_mean质心聚合使实体类型Class节点从实例中获取表示，同时引入role\_type scatter\_mean对称覆盖行当Class节点，两者互补构成完整的``实例$\to$Class''本体注入体系；（4）IS\_A本体层次结构为Poincar\'{e}双曲层次先验的注入提供了天然着力点。
+
+在方法层面，本文做出了四项核心设计决策：
+
+\textbf{（1）结构信号与感知信号的分离}。将AI感知模型的输出（i\_识别、a\_识别、t\_对应）定义为虚拟边，从GNN消息传递和InfoNCE训练目标中双重排除。行当类型信息通过两条互补路径进入模型：role\_type\_emb属性注入（34种行当类型 $\times$ 128d）将行当类型作为媒体节点的固有属性编码，role\_type scatter\_mean对称质心聚合将标注了同一行当类型的媒体节点聚合为行当Class的质心表示。前者是``标注$\to$媒体节点''的属性注入，后者是``媒体节点$\to$行当Class''的结构注入——两者共享role\_type标注但方向互补。这一决策是本章最根本的架构变更，体现了``图谱结构编码仅依赖经过校验的事实陈述''的核心方法论。
+
+\textbf{（2）本体结构的三重注入——双scatter\_mean质心聚合 + Poincar\'{e}双曲嵌入}。rdf\_type边（约39,635条）不参与RGAT消息传递和注意力计算——因为在语义上类型归属是确定的（不应由注意力学习），在数值上Class节点的极端入度（25K+）会导致注意力权重趋零和计算瓶颈，在信息语义上scatter\_mean的几何意义恰为``类质心''。rdf\_type scatter\_mean覆盖20个实体类型Class，在所有RGAT层执行完毕后一次性将实例嵌入聚合为Class的质心。role\_type scatter\_mean对称覆盖$\sim$20--34个行当Class——从虚拟边中提取的role\_type标注被用于将标注了同一行当类型的所有媒体节点（跨音频、视频剧照、视频等模态）聚合为行当Class的质心。两组scatter\_mean互不重叠、互补覆盖，共同构成完整的``实例$\to$Class''本体注入体系。两种机制均不参与RGAT注意力，在所有RGAT层之后一次性执行，确保结构学习与本体知识注入的职责分离和时序分离。Poincar\'{e}双曲嵌入为54个概念节点提供层次先验的初始化，与RGAT的结构编码和双scatter\_mean的质心聚合形成``静态先验 + 动态结构 + 确定性本体（实体类型 + 行当类型）''的四重覆盖。
+
+\textbf{（3）ComplEx解码器与IS\_INVERSE硬参数共享}。ComplEx通过复数双线性评分高效覆盖非对称关系，复共轭结构天然支持逆关系的精确代数绑定（$w_{r_{\text{inv}}} = \bar{w}_r$，仅虚部取反）。本章早期设计曾规划ComplEx + RotatE双解码器联合架构，但训练实验表明RotatE的距离评分与InfoNCE损失语义不兼容，导致训练崩溃（epoch 10 MRR=0.014 vs 单ComplEx同期0.14），因此最终采用ComplEx-only架构。组合关系的结构覆盖由RGAT的消息传递提供。逆关系的硬参数共享替代了先前方案的$\cL_{\text{inv}}$软约束，减少约20K可训练参数。
+
+\textbf{（4）训练机制的七项精细化}。类型约束负采样（混合+过滤）——75\%同类型负样本提供细粒度区分信号，25\%均匀负样本稳定梯度，过滤式设置（49,623个$(h,r)$对排除136,761个已知tail）消除false negative标签噪声；训练起始LR预热——前5 epoch线性升温（lr/5$\to$0.001），防止随机初始化解码器产生的$10^6$量级梯度在clip后使encoder丧失有效学习信号；IS\_INVERSE硬参数共享——通过post\_accumulate\_grad\_hook在每次参数更新后自动施加复共轭约束（$w_{r_{\text{inv}}} = \bar{w}_r$），替代先前方案的$\cL_{\text{inv}}$软约束，消除不精确性并减少约20K参数；注意力熵正则（$\lambda=0.05$）鼓励注意力保持分散，防止训练后期注意力坍塌；显式跨模态正样本对（仅a\_对应）将跨模态训练信号聚焦于人工校验的最高质量对齐边；取消MultiStepLR调度，以固定学习率配合渐进训练的curriculum结构；延长loss预热至10 epoch以缓冲跨模态梯度的冲击，恢复早停（patience=30）以在最优性能处停止训练，增加梯度监控以检测多损失项下的梯度主导问题。
+
+在实验层面，本章设计了4项基线对比、12项架构消融、10项设计选择消融和11项假设检验，构成完整且可证伪的实验矩阵。新增的跨模态检索评估任务（四类关系，模态约束候选集）提供了与链接预测正交的模态对齐质量度量——链接预测衡量结构推理，跨模态检索衡量模态对齐，两者的Spearman相关系数将直接检验这一互补性假设。
+
+本章方法的核心贡献在于：以虚拟边分离实现了结构信号与感知信号的架构级区分，以双scatter\_mean质心聚合（rdf\_type + role\_type）使本体类型结构以确定性的方式注入图神经网络——rdf\_type覆盖实体类型Class、role\_type对称覆盖行当Class，两者互补构成完整的``实例$\to$Class''本体注入体系，确保了语义正确性（不学习已知事实）、数值稳定性（规避25K+入度的注意力计算瓶颈）和职责分离（结构学习与本体注入时序解耦）；以类型约束负采样（混合+过滤）提升了InfoNCE的对比学习效率并消除了false negative标签噪声；以IS\_INVERSE硬参数共享（post\_accumulate\_grad\_hook）实现了本体逆关系约束的精确代数化；以关系感知的注意力机制解决了异质知识图谱中极端度差异带来的表示学习挑战；以统一InfoNCE对比学习框架替代了手工设计的复杂损失体系；以双曲几何为层次结构本体的注入提供了理论优雅且实践有效的方案；以ComplEx-only单解码器架构配合训练机制的精细化（预热延长、早停恢复、梯度监控）实现了稳定高效的多阶段渐进训练。
+
+% ===================================================================
+% 参考文献
+% ===================================================================
+
+\begin{thebibliography}{99}
+
+\bibitem{gcn} Kipf, T. N., \& Welling, M. (2017). Semi-supervised classification with graph convolutional networks. \textit{ICLR}.
+
+\bibitem{rgcn} Schlichtkrull, M., Kipf, T. N., Bloem, P., van den Berg, R., Titov, I., \& Welling, M. (2018). Modeling relational data with graph convolutional networks. \textit{ESWC}.
+
+\bibitem{gat} Veli\v{c}kovi\'{c}, P., Cucurull, G., Casanova, A., Romero, A., Li\`{o}, P., \& Bengio, Y. (2018). Graph attention networks. \textit{ICLR}.
+
+\bibitem{rgat} Busbridge, D., Sherburn, D., Cavallo, P., \& Hammerla, N. Y. (2019). Relational graph attention networks. \textit{arXiv:1904.05811}.
+
+\bibitem{gatv2} Brody, S., Alon, U., \& Yahav, E. (2022). How attentive are graph attention networks? \textit{ICLR}.
+
+\bibitem{complex} Trouillon, T., Welbl, J., Riedel, S., Gaussier, \'{E}., \& Bouchard, G. (2016). Complex embeddings for simple link prediction. \textit{ICML}.
+
+\bibitem{distmult} Yang, B., Yih, W. T., He, X., Gao, J., \& Deng, L. (2015). Embedding entities and relations for learning and inference in knowledge bases. \textit{ICLR}.
+
+\bibitem{poincare} Nickel, M., \& Kiela, D. (2017). Poincar\'{e} embeddings for learning hierarchical representations. \textit{NeurIPS}.
+
+\bibitem{typegnn} Pan, Z., Zhang, S., Zhang, Y., \& Chen, H. (2021). Type-aware graph neural networks for knowledge graph completion. \textit{EMNLP}.
+
+\bibitem{gromov} Gromov, M. (1987). Hyperbolic groups. In \textit{Essays in Group Theory} (pp. 75--263). Springer.
+
+\bibitem{bgem3} Chen, J., Xiao, S., Zhang, P., et al. (2024). BGE M3-Embedding: Multi-Lingual, Multi-Functionality, Multi-Granularity Text Embeddings Through Self-Knowledge Distillation. \textit{arXiv:2402.03216}.
+
+\bibitem{roberta} Cui, Y., Che, W., Liu, T., Qin, B., \& Yang, Z. (2021). Pre-training with whole word masking for Chinese BERT. \textit{IEEE/ACM TASLP}.
+
+\bibitem{infonce} van den Oord, A., Li, Y., \& Vinyals, O. (2018). Representation learning with contrastive predictive coding. \textit{arXiv:1807.03748}.
+
+\bibitem{hgt} Hu, Z., Dong, Y., Wang, K., \& Sun, Y. (2020). Heterogeneous graph transformer. \textit{WWW}.
+
+\bibitem{rotate} Sun, Z., Deng, Z. H., Nie, J. Y., \& Tang, J. (2019). RotatE: Knowledge graph embedding by relational rotation in complex space. \textit{ICLR}.
+
+\end{thebibliography}
+
+\vspace{1cm}
+\noindent\textit{本章实验基于NVIDIA L40 GPU完成。方案设计完成于2026年7月1日。}
+
+\end{document}

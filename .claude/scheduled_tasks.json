@@ -1,0 +1,14 @@
+{
+  "tasks": [
+    {
+      "id": "774f99f1",
+      "cron": "*/15 * * * *",
+      "prompt": "Check V7R4 training progress on remote GPU server (172.18.101.241:20058, GPU gpu-l40-1). Run: tail -20 /tmp/v7_work/train_output.log and nvidia-smi. Report: current epoch, val MRR, cross-modal MRR (if available), loss, GPU utilization, and any errors. Compare against previous check to identify trends. If training has stopped or errored, alert immediately.",
+      "createdAt": 1782956153754,
+      "lastFiredAt": 1782964110219,
+      "recurring": true,
+      "createdBySessionId": "0dd7606e-2ee8-4ef2-bd8c-72e70d2cd129",
+      "createdByPid": 22896
+    }
+  ]
+}

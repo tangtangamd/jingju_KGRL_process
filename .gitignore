@@ -1,0 +1,66 @@
+# Archives & large files
+*.zip
+*.rar
+*.7z
+*.tar.gz
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment & secrets
+.env
+.env.local
+.env.*
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data files (large)
+*.pkl
+*.pickle
+*.bin
+data/
+datasets/
+
+# Logs
+*.log
+
+# Model checkpoints & embeddings (large files)
+*.ckpt
+*.pt
+*.npy
+*.zip
+binding_music-main/checkpoints/
+binding_music-main/embeddings/
+exported_data/
+graph_export/
+v7_model/v7r4_results/
+
+# PDF papers (large binaries)
+论文/*.pdf
+论文/论文2/*.pdf
+
+# Embedded repos (these should be separate repos or submodules)
+FairouzConf/
+fairouz_demo/
